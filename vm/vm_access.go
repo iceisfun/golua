@@ -482,7 +482,21 @@ func (vm *VM) SetGCRunning(running bool) {
 // existing coroutines from their next resume on: a coroutine runs under the
 // context of the VM that resumes it.
 func (vm *VM) SetContext(ctx context.Context) {
+	vm.setContext(ctx)
+}
+
+// setContext stores the context together with whether it is worth polling: the
+// two root contexts are never cancelled.
+func (vm *VM) setContext(ctx context.Context) {
 	vm.ctx = ctx
+	vm.pollCtx = ctx != nil && ctx != context.Background() && ctx != context.TODO()
+}
+
+// setLimits stores the limits together with whether any of them is enforced by
+// CheckInterrupt.
+func (vm *VM) setLimits(limits Limits) {
+	vm.limits = limits
+	vm.pollLimits = limits.MaxInstructions > 0 || limits.GCStepInterval > 0
 }
 
 // Context returns the current context, or nil if none is set.
@@ -493,7 +507,7 @@ func (vm *VM) Context() context.Context {
 // SetLimits sets execution limits on the VM. Like the context, they also apply
 // to existing coroutines from their next resume on.
 func (vm *VM) SetLimits(limits Limits) {
-	vm.limits = limits
+	vm.setLimits(limits)
 }
 
 // GetLimits returns the current execution limits.

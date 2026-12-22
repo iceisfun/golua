@@ -49,6 +49,41 @@ func shiftLeft(x, y int64) int64 {
 	return x << uint(y)
 }
 
+// arithInst runs a register-register arithmetic instruction whose operands the
+// dispatch loop has no inline path for.
+func (vm *VM) arithInst(frame *callFrame, inst compiler.Instruction) error {
+	b, c := inst.B(), inst.C()
+	v1, v2 := vm.stack[frame.base+b], vm.stack[frame.base+c]
+	result, err := vm.arith(inst.OpCode(), v1, v2, b, c)
+	if err != nil {
+		return err
+	}
+	vm.stack[frame.base+inst.A()] = result
+	if v1.IsNumber() && v2.IsNumber() {
+		frame.pc++ // no metamethod ran: skip the MMBIN
+	}
+	return nil
+}
+
+// arithKInst is arithInst for a register-constant instruction.
+func (vm *VM) arithKInst(frame *callFrame, inst compiler.Instruction, consts []Value, code []compiler.Instruction) error {
+	b := inst.B()
+	v := vm.stack[frame.base+b]
+	// Only a value with no arithmetic of its own can reach a metamethod, and
+	// only then does it matter which side of the operator the source wrote the
+	// constant on.
+	flip := !v.IsNumber() && mmbinkFlipped(code, frame.pc)
+	result, err := vm.arithK(inst.OpCode(), v, consts[inst.C()], b, flip)
+	if err != nil {
+		return err
+	}
+	vm.stack[frame.base+inst.A()] = result
+	if v.IsNumber() {
+		frame.pc++ // no metamethod ran: skip the MMBINK
+	}
+	return nil
+}
+
 // arith performs a register-register arithmetic operation.
 // Lua 5.4.6+: strings are NOT coerced at the VM level; coercion is handled
 // by the string metatable's arithmetic metamethods.
