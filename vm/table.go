@@ -153,9 +153,9 @@ func (t *Table) markDeadOther(hk any) {
 // Returning true means the caller must not add the key to t.keys again.
 //
 // The caller must have established that the key is not currently live in the
-// storage maps (or, for reviveDeadStr, that it was not live before the insert
-// it just performed), so a t.keys entry with an equal normalized key is
-// necessarily that key's tombstone.
+// storage maps, or was not live before the insert it just performed, so a
+// t.keys entry with an equal normalized key is necessarily that key's
+// tombstone.
 //
 // On a short keys slice the slot is found by scanning. On a long one the slot
 // index answers, and is built here if no traversal has built it yet: the scan
@@ -941,10 +941,13 @@ func (t *Table) updateHashResidentInt(i int64, value Value) bool {
 // setIntHash inserts, updates, or deletes an integer hash entry while keeping
 // the ordered keys slice in sync.
 func (t *Table) setIntHash(k int64, value Value) {
+	// Key novelty is read off the map's length around one operation, as in
+	// setStrHash, rather than probed for separately.
 	if value.IsNil() {
 		if t.intHash != nil {
-			if _, exists := t.intHash[k]; exists {
-				delete(t.intHash, k)
+			oldLen := len(t.intHash)
+			delete(t.intHash, k)
+			if len(t.intHash) != oldLen {
 				t.deadKeys++
 				t.markDeadInt(k)
 				if k >= 1 {
@@ -955,15 +958,14 @@ func (t *Table) setIntHash(k int64, value Value) {
 		return
 	}
 	ih := t.ensureIntHash()
-	if _, exists := ih[k]; !exists {
+	oldLen := len(ih)
+	ih[k] = value
+	if len(ih) != oldLen {
 		if !(t.deadKeys > 0 && t.reviveDeadInt(k)) {
 			t.reuseOrAppendKey(Value{typ: typeInt, n: uint64(k)})
 		}
-		ih[k] = value
 		t.maybePromoteIntKeys()
-		return
 	}
-	ih[k] = value
 }
 
 // promoteMinHash is the integer-hash population below which array promotion is
@@ -1118,20 +1120,22 @@ func hashKey(v Value) any {
 func (t *Table) setHash(keyValue Value, hk any, value Value) {
 	if value.IsNil() {
 		if t.hash != nil {
-			if _, exists := t.hash[hk]; exists {
-				delete(t.hash, hk)
+			oldLen := len(t.hash)
+			delete(t.hash, hk)
+			if len(t.hash) != oldLen {
 				t.deadKeys++
 				t.markDeadOther(hk)
 			}
 		}
 	} else {
 		h := t.ensureHash()
-		if _, exists := h[hk]; !exists {
+		oldLen := len(h)
+		h[hk] = value
+		if len(h) != oldLen {
 			if !(t.deadKeys > 0 && t.reviveDeadOther(keyValue, hk)) {
 				t.reuseOrAppendKey(keyValue)
 			}
 		}
-		h[hk] = value
 	}
 }
 
