@@ -448,3 +448,40 @@ func TestRunCLI_EnvOptionSkipsLuaInit(t *testing.T) {
 		t.Fatalf("with -E: code=%d, want 0", code)
 	}
 }
+
+// TestRunCLI_ExitInErrorTostring checks that os.exit called while an uncaught
+// error object is being formatted ends the run with its status, silently, as in
+// lua.c, whichever part of the command line raised the error.
+func TestRunCLI_ExitInErrorTostring(t *testing.T) {
+	clearLuaInit(t)
+	const raise = `error(setmetatable({}, {__tostring = function() os.exit(7) end}))`
+	const nested = `error(setmetatable({}, {__tostring = function() ` + raise + ` end}))`
+	dir := t.TempDir()
+	script := writeTempLua(t, dir, "exit.lua", raise)
+	nestedScript := writeTempLua(t, dir, "nested.lua", nested)
+	tests := []struct {
+		name, stdin string
+		argv        []string
+	}{
+		{"script", "", []string{script}},
+		{"error in __tostring", "", []string{nestedScript}},
+		{"-e", "", []string{"-e", raise}},
+		{"-l", "", []string{"-e", "package.preload.m = function() " + raise + " end", "-l", "m"}},
+		{"stdin", raise, nil},
+		{"-i", raise, []string{"-i"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, stderr, code := runCLIOut(t, tt.stdin, tt.argv...)
+			if code != 7 || stderr != "" {
+				t.Errorf("exit status %d, stderr %q; want 7 and no output", code, stderr)
+			}
+		})
+	}
+	t.Run("LUA_INIT", func(t *testing.T) {
+		t.Setenv("LUA_INIT", raise)
+		if _, stderr, code := runCLIOut(t, "", "-e", ""); code != 7 || stderr != "" {
+			t.Errorf("exit status %d, stderr %q; want 7 and no output", code, stderr)
+		}
+	})
+}

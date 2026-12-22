@@ -245,7 +245,9 @@ func runCLI(argv []string, stderr io.Writer) int {
 	// stops here. It reports whether the CLI must stop.
 	finish := func(code int, exited bool, err error) (int, bool) {
 		if err != nil {
-			reportLuaError(v, err, progName, stderr)
+			if code, exited := reportUncaught(v, err, progName, stderr); exited {
+				return code, true
+			}
 			return 1, true
 		}
 		return code, exited
@@ -371,7 +373,9 @@ func runCLI(argv []string, stderr io.Writer) int {
 		}
 		code, _, err := runProto(v, proto)
 		if err != nil {
-			reportLuaError(v, err, progName, stderr)
+			if code, exited := reportUncaught(v, err, progName, stderr); exited {
+				return code
+			}
 			if opts.hasI {
 				return 1
 			}
@@ -380,6 +384,17 @@ func runCLI(argv []string, stderr io.Writer) int {
 		return code
 	}
 	return 0
+}
+
+// reportUncaught prints err with reportLuaError. A __tostring metamethod called
+// for the message may end the script with os.exit instead: exited reports that,
+// and exitCode is then its status.
+func reportUncaught(v *vm.VM, err error, progName string, w io.Writer) (exitCode int, exited bool) {
+	exitCode, exited, _ = guardExit(func() error {
+		reportLuaError(v, err, progName, w)
+		return nil
+	})
+	return exitCode, exited
 }
 
 // reportLuaError formats and prints a Lua error matching lua.c's msghandler+report.
