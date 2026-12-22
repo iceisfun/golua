@@ -48,13 +48,13 @@ log("INFO", "Server started on port", 8080)
 
 ### Preserves nil arguments
 
-The `n` field counts all arguments including nils, unlike the `#` operator which
-stops at the first nil:
+The `n` field counts all arguments including nils. The `#` operator does not:
+with nils in the table it returns some border, not necessarily the last argument:
 
 ```lua
 function count(... args)
     print(args.n)     -- 4
-    print(#args)      -- 1 (stops at first nil)
+    print(#args)      -- 1 here (a border, not the count)
 end
 
 count(1, nil, 3, nil)

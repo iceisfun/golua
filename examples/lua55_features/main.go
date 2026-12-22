@@ -88,7 +88,7 @@ func main() {
 	fmt.Println("\n=== 3. Named vararg preserves nil arguments ===")
 	err = run(`
 		-- The .n field counts all arguments including nils,
-		-- unlike #table which stops at the first nil
+		-- unlike #table, which returns a border when there are nils
 		local function count_args(... args)
 			print("  args.n =", args.n)
 			print("  #args  =", #args)
