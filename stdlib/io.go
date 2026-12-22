@@ -149,7 +149,7 @@ func openIo(v *vm.VM) {
 	}
 
 	// Build the io table
-	ioTable := vm.NewEmptyTable()
+	ioTable := vm.NewTableWithSize(0, 16)
 	ctx := v.Context()
 	caps := provider.Capabilities(ctx)
 

@@ -10,10 +10,10 @@ import (
 // openPackage registers the package module and require global.
 // Must be called AFTER all other modules so package.loaded can snapshot them.
 func openPackage(v *vm.VM) {
-	pkg := vm.NewEmptyTable()
+	pkg := vm.NewTableWithSize(0, 9)
 
 	// package.loaded — pre-populated with registered stdlib modules
-	loaded := vm.NewEmptyTable()
+	loaded := vm.NewTableWithSize(0, 11)
 	for _, name := range []string{
 		"string", "math", "table", "io", "os", "coroutine",
 		"debug", "utf8", "bit32", "package", "_G",

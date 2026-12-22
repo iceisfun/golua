@@ -38,36 +38,51 @@ import (
 	"github.com/iceisfun/golua/vm"
 )
 
+// baseLibrary is the basic functions, which are globals.
+var baseLibrary = library{
+	{"print", vm.NewNativeFunc(luaPrint)},
+	{"assert", vm.NewNativeFunc(luaAssert)},
+	{"type", vm.NewNativeFunc(luaType)},
+	{"tostring", vm.NewNativeFunc(luaToString)},
+	{"tonumber", vm.NewNativeFunc(luaToNumber)},
+	{"error", vm.NewNativeFunc(luaError)},
+	{"pcall", vm.NewNativeFunc(luaPcall)},
+	{"xpcall", vm.NewNativeFunc(luaXpcall)},
+	{"pairs", vm.NewNativeFunc(luaPairs)},
+	{"ipairs", vm.NewNativeFunc(luaIpairs)},
+	{"next", nextFunc},
+	{"select", vm.NewNativeFunc(luaSelect)},
+	{"rawget", vm.NewNativeFunc(luaRawget)},
+	{"rawset", vm.NewNativeFunc(luaRawset)},
+	{"rawequal", vm.NewNativeFunc(luaRawequal)},
+	{"rawlen", vm.NewNativeFunc(luaRawlen)},
+	{"getmetatable", vm.NewNativeFunc(luaGetmetatable)},
+	{"setmetatable", vm.NewNativeFunc(luaSetmetatable)},
+	{"collectgarbage", vm.NewNativeFunc(luaCollectgarbage)},
+	{"warn", vm.NewNativeFunc(luaWarn)},
+
+	// Output inspection helpers for hosts that capture print and warn output.
+	{"_lastoutput", vm.NewNativeFunc(luaLastOutput)},
+	{"_outputlines", vm.NewNativeFunc(luaOutputLines)},
+}
+
+// globalsSizeHint is the size the global table is given up front: the globals
+// Open registers with every provider set, and some of the host's and script's.
+const globalsSizeHint = 48
+
 // Open registers all standard library functions and modules in the VM.
 // Conditional modules (io, os, debug, chan, time, exec) are only registered if
 // their corresponding provider has been set on the VM. Open also sets
 // _G and _VERSION ("Lua 5.4") as globals.
 func Open(v *vm.VM) {
-	// Basic functions
-	v.SetGlobal("print", vm.NewNativeFunc(luaPrint))
-	v.SetGlobal("assert", vm.NewNativeFunc(luaAssert))
-	v.SetGlobal("type", vm.NewNativeFunc(luaType))
-	v.SetGlobal("tostring", vm.NewNativeFunc(luaToString))
-	v.SetGlobal("tonumber", vm.NewNativeFunc(luaToNumber))
-	v.SetGlobal("error", vm.NewNativeFunc(luaError))
-	v.SetGlobal("pcall", vm.NewNativeFunc(luaPcall))
-	v.SetGlobal("xpcall", vm.NewNativeFunc(luaXpcall))
-	v.SetGlobal("pairs", vm.NewNativeFunc(luaPairs))
-	v.SetGlobal("ipairs", vm.NewNativeFunc(luaIpairs))
-	v.SetGlobal("next", nextFunc)
-	v.SetGlobal("select", vm.NewNativeFunc(luaSelect))
-	v.SetGlobal("rawget", vm.NewNativeFunc(luaRawget))
-	v.SetGlobal("rawset", vm.NewNativeFunc(luaRawset))
-	v.SetGlobal("rawequal", vm.NewNativeFunc(luaRawequal))
-	v.SetGlobal("rawlen", vm.NewNativeFunc(luaRawlen))
-	v.SetGlobal("getmetatable", vm.NewNativeFunc(luaGetmetatable))
-	v.SetGlobal("setmetatable", vm.NewNativeFunc(luaSetmetatable))
-	v.SetGlobal("collectgarbage", vm.NewNativeFunc(luaCollectgarbage))
-	v.SetGlobal("warn", vm.NewNativeFunc(luaWarn))
+	if g, ok := v.Globals().(*vm.Table); ok {
+		g.EnsureHashSize(globalsSizeHint)
+	}
 
-	// Output inspection helpers for hosts that capture print and warn output.
-	v.SetGlobal("_lastoutput", vm.NewNativeFunc(luaLastOutput))
-	v.SetGlobal("_outputlines", vm.NewNativeFunc(luaOutputLines))
+	// Basic functions
+	for _, f := range baseLibrary {
+		v.SetGlobal(f.name, f.value)
+	}
 
 	// _G points to the globals table
 	v.SetGlobal("_G", vm.NewTable(v.Globals()))

@@ -8,18 +8,19 @@ import (
 	"github.com/iceisfun/golua/vm"
 )
 
+// tableLibrary is the contents of the table table.
+var tableLibrary = library{
+	{"concat", vm.NewNativeFunc(tableConcat)},
+	{"insert", vm.NewNativeFunc(tableInsert)},
+	{"remove", vm.NewNativeFunc(tableRemove)},
+	{"sort", vm.NewNativeFunc(tableSort)},
+	{"unpack", vm.NewNativeFunc(tableUnpack)},
+	{"pack", vm.NewNativeFunc(tablePack)},
+	{"move", vm.NewNativeFunc(tableMove)},
+}
+
 func openTable(v *vm.VM) {
-	t := vm.NewEmptyTable()
-
-	t.SetString("concat", vm.NewNativeFunc(tableConcat))
-	t.SetString("insert", vm.NewNativeFunc(tableInsert))
-	t.SetString("remove", vm.NewNativeFunc(tableRemove))
-	t.SetString("sort", vm.NewNativeFunc(tableSort))
-	t.SetString("unpack", vm.NewNativeFunc(tableUnpack))
-	t.SetString("pack", vm.NewNativeFunc(tablePack))
-	t.SetString("move", vm.NewNativeFunc(tableMove))
-
-	v.SetGlobal("table", vm.NewTable(t))
+	v.SetGlobal("table", vm.NewTable(newLibraryTable(tableLibrary, 0)))
 }
 
 // tableGetTable extracts a table from argument idx, panicking with a standard error if not a table.

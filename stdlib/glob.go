@@ -7,15 +7,16 @@ import (
 	"github.com/iceisfun/golua/vm"
 )
 
+// globLibrary is the contents of the glob table.
+var globLibrary = library{
+	{"match", vm.NewNativeFunc(globMatch)},
+	{"match_words", vm.NewNativeFunc(globMatchWords)},
+	{"match_named", vm.NewNativeFunc(globMatchNamed)},
+	{"has_pattern", vm.NewNativeFunc(globHasPattern)},
+}
+
 func openGlob(v *vm.VM) {
-	g := vm.NewEmptyTable()
-
-	g.SetString("match", vm.NewNativeFunc(globMatch))
-	g.SetString("match_words", vm.NewNativeFunc(globMatchWords))
-	g.SetString("match_named", vm.NewNativeFunc(globMatchNamed))
-	g.SetString("has_pattern", vm.NewNativeFunc(globHasPattern))
-
-	v.SetGlobal("glob", vm.NewTable(g))
+	v.SetGlobal("glob", vm.NewTable(newLibraryTable(globLibrary, 0)))
 }
 
 // glob.match(pattern, name) -> boolean
