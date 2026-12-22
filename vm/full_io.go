@@ -140,10 +140,14 @@ type jailRoot struct {
 	// be inspected — EACCES on a parent, a symlink loop — is still a valid
 	// containment boundary, it just cannot be trusted as a shortcut.
 	resolved bool
-	// given is the absolute spelling the host supplied, before symlinks were
-	// resolved. A name may reach the root through it, so its ancestors are
-	// on the way to the root just as the resolved path's are.
-	given string
+	// via holds every path that was looked up while resolving the directory the
+	// host supplied: the ancestors of its spelling, each symlink on the way and
+	// the ancestors of each link's target. A name spelled the host's way passes
+	// through exactly these, so they are on the way to the root just as the
+	// ancestors of the resolved path are. They are fixed when the root is added
+	// and come from the host alone, so admitting them tells a script nothing
+	// about anything else outside the jail.
+	via map[string]struct{}
 }
 
 func newPathJail(root string) *pathJail {
@@ -161,13 +165,17 @@ func newPathJail(root string) *pathJail {
 func resolveJailRoot(dir string) jailRoot {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return jailRoot{path: dir, given: dir}
+		return jailRoot{path: dir}
 	}
-	resolved, err := realPath(abs, nil)
+	via := map[string]struct{}{}
+	resolved, err := realPath(abs, func(path string) bool {
+		via[path] = struct{}{}
+		return true
+	})
 	if err != nil {
-		return jailRoot{path: abs, given: abs}
+		return jailRoot{path: abs}
 	}
-	return jailRoot{path: resolved, resolved: true, given: abs}
+	return jailRoot{path: resolved, resolved: true, via: via}
 }
 
 // allowRoot adds another root directory to the jail.
@@ -461,8 +469,9 @@ func (j *pathJail) resolveError(name, candidate string, err error) error {
 }
 
 // mayLookUp reports whether a resolution walk may inspect path: path is inside
-// the jail, or on the way to one of its roots (a root itself or an ancestor of
-// one), which a walk from the filesystem root has to pass through. Anything
+// the jail, or on the way to one of its roots (a root itself, an ancestor of
+// one, or a path the host's own spelling of it leads through), which a walk
+// from the filesystem root has to pass through. Anything
 // else is refused before it is looked up, whatever is there. Merely hiding the
 // failures out there is not enough: if "../d/../root/x" opened whenever d is a
 // searchable directory and was denied otherwise, the outcome would still say
@@ -474,7 +483,8 @@ func (j *pathJail) mayLookUp(path string) bool {
 	j.mu.Lock()
 	rooted := len(j.roots) > 0
 	for _, root := range j.roots {
-		if withinDir(path, root.path) || (root.given != "" && withinDir(path, root.given)) {
+		_, onTheWay := root.via[path]
+		if onTheWay || withinDir(path, root.path) {
 			j.mu.Unlock()
 			return true
 		}
