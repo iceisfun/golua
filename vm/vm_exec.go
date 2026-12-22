@@ -2792,6 +2792,11 @@ func (vm *VM) returnArgs(buf []Value) {
 	}
 }
 
+// ReleaseArgBuffer drops the argument buffer kept for reuse between native
+// calls. The buffer can be large, so library code calls this before it parks
+// the VM: to wait for another coroutine or, with no bound, for a channel.
+func (vm *VM) ReleaseArgBuffer() { vm.spareArgs = nil }
+
 // localName returns the name of the local variable occupying register reg
 // at the given pc, or "?" if not found. Mirrors Lua 5.4's luaF_getlocalname.
 func localName(proto *compiler.Proto, reg int, pc int) string {
