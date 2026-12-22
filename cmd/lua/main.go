@@ -1,3 +1,23 @@
+// Command lua runs a Lua script or a string of Lua code.
+//
+// Usage:
+//
+//	lua [flags] <script.lua> [args...]
+//	lua [flags] -e <code> [args...]
+//
+// With -e no script is run: the words after the flags are arguments to the
+// code. Arguments are passed as varargs and in the global arg table. The
+// environment variable LUA_INIT_5_4, or else LUA_INIT, holds code (or
+// @filename) to run first.
+//
+// Flags:
+//
+//	-e code        run the given string
+//	--timeout ms   abort the run after this many milliseconds
+//	--gc-step n    run the Go garbage collector every n instructions
+//	--test         read-only io limited to the script's directory, and no
+//	               os.execute, io.popen, exec or os.exit
+//	--             stop handling flags
 package main
 
 import (
@@ -109,7 +129,7 @@ done:
 		scriptArgs = args
 	} else {
 		if len(args) < 1 {
-			fmt.Fprintln(stderr, "Usage: lua [--timeout <ms>] [-e <code>] [--test] [<script.lua> [args...]]")
+			fmt.Fprintln(stderr, "Usage: lua [--timeout <ms>] [--gc-step <n>] [--test] {-e <code> | <script.lua>} [args...]")
 			return 1
 		}
 		filename := args[0]
