@@ -90,7 +90,7 @@ See [docs/utf8.md](utf8.md) for the full analysis.
 
 **Difference:** Count hook instruction counts may be higher than in reference Lua.
 
-**Rationale:** GoLua counts the jump after a conditional test as an instruction of its own, while C Lua executes the two as one. The compiler also loads some constant operands into a register where C Lua's uses an instruction with a constant operand. This affects only instruction counting in debug hooks, not program semantics.
+**Rationale:** GoLua's compiler does not always choose the same instructions as C Lua's. In particular it loads the constant operand of most arithmetic and bitwise operations, such as `x * 2`, into a register first, where C Lua uses an instruction with a constant operand. This affects only instruction counting in debug hooks, not program semantics.
 
 ## Coroutine Thread Type
 

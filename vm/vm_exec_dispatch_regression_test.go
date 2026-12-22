@@ -220,7 +220,7 @@ return sum`)
 }
 
 // A function whose body ends in an `if` that returns has no return after it in
-// a chunk dumped by GoLua up to v2.0.6, and running off the end of the code
+// a chunk dumped by GoLua v2.0.6, and running off the end of the code
 // skipped the return event entirely.
 func TestFallOffEndFiresReturnHook(t *testing.T) {
 	v := New()

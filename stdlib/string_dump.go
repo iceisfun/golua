@@ -50,7 +50,7 @@ func stringDump(v *vm.VM) int {
 // the reference VM relies on, so Lua 5.5 runs it.
 //
 // The code is written the way the function has it. A function loaded from a
-// dump made by GoLua up to v2.0.6 is therefore dumped in the form that version
+// dump made by GoLua v2.0.6 is therefore dumped in the form that version
 // used, which GoLua still runs but reference Lua does not: it lacks the
 // EXTRAARG after OP_NEWTABLE, among other things. Only compiling the source
 // again brings it up to date.

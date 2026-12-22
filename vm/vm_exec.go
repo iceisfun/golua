@@ -235,7 +235,7 @@ mainLoop:
 
 		if frame.pc >= len(code) {
 			// The frame ran off the end of its code instead of executing a
-			// return. Only a chunk dumped by GoLua up to v2.0.6 can do so: a
+			// return. Only a chunk dumped by GoLua v2.0.6 can do so: a
 			// body whose last statement is an `if` ending in `return` had no
 			// return after it then. The return event must still fire here —
 			// otherwise hook-based counters lose one event per call to such
@@ -736,7 +736,7 @@ mainLoop:
 				vB := inst.VB()
 				vC := inst.VC()
 				// An EXTRAARG follows, with the high bits of the array size if
-				// k is set. Chunks dumped by GoLua up to v2.0.6 have one only if
+				// k is set. Chunks dumped by GoLua v2.0.6 have one only if
 				// k is set, holding the whole size (over MaxArgVC) with vC zero.
 				if pc < len(code) && code[pc].OpCode() == compiler.OP_EXTRAARG {
 					if inst.K() != 0 {

@@ -24,7 +24,7 @@ v := vm.New()
 stdlib.ProvideChan(v) // sets provider and opens module
 ```
 
-`WrapChannel` reads the capabilities from the VM's provider, so set the provider first.
+`WrapChannel` reads the capabilities from the VM's provider at the time of the call, so set the provider first. On a VM without one it uses the provider that created the channel.
 
 ## Interface
 

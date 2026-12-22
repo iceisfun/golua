@@ -25,9 +25,9 @@ type LuaLoaderCaps struct {
 // enabling secure embedding without granting filesystem access.
 //
 // LoadChunk is called when Lua code invokes loadfile() or dofile() with a file
-// name, and when require() or package.searchpath() probes a path built from
-// package.path. load() does not use the provider: it compiles the string or
-// reader function it is given.
+// name, when require() probes a path built from package.path, and when
+// package.searchpath() probes one built from the path it is passed. load() does
+// not use the provider: it compiles the string or reader function it is given.
 //
 // Returning an error prevents loading. loadfile() returns the error message to
 // Lua and dofile() raises it; require() and package.searchpath() treat it as

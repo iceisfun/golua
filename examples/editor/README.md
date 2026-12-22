@@ -25,8 +25,7 @@ go run ./examples/editor/
 - **`POST /api/check`** calls `check.Check`, which parses partial/incomplete
   source and returns `check.Diagnostic` values. Their fields already match
   Monaco's `IMarkerData` (1-based positions, severity = `MarkerSeverity`), so
-  they map straight to `monaco.editor.setModelMarkers`. An error at the end of
-  the input can report column 0.
+  they map straight to `monaco.editor.setModelMarkers`.
 - **`POST /api/run`** parses, compiles, and runs the source in a brand-new VM
   per request. It returns captured output plus a structured error: the message
   is phase-tagged (`parse error:` / `compile error:` / `runtime error:`) and

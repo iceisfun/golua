@@ -102,7 +102,7 @@ func handleCheck(w http.ResponseWriter, r *http.Request) {
 
 	// Diagnostic fields already match Monaco's IMarkerData (1-based positions,
 	// severity values matching MarkerSeverity), so they serialize straight to
-	// the client. End-of-input errors can carry column 0.
+	// the client.
 	writeJSON(w, checkResponse{Diagnostics: result.Diagnostics})
 }
 

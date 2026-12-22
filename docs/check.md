@@ -93,7 +93,8 @@ multi-line construct can produce a follow-up error on a later line.
 ## Limitations
 
 - **Approximate spans** — a diagnostic covers the offending token, or one column
-  when its width is unknown. An unfinished string or long comment is covered from
-  its opening delimiter to where scanning stopped, which can be on a later line.
+  when its width is unknown. An error inside a string, or an unfinished long
+  comment, is covered from the opening delimiter to where scanning stopped, which
+  can be on a later line.
 - **Error severity only** — only `Error` severity is currently produced (no
   warnings or hints yet).
