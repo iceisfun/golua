@@ -321,13 +321,27 @@ func reapCoroutines(v *vm.VM, ctx context.Context) {
 
 	// By the same token the handlers must not be cut short by the VM's own
 	// context, which is often that of the last request and long cancelled. The
-	// grace and Terminate bound them instead.
-	runCtx := v.Context()
-	if runCtx != nil && runCtx.Err() != nil {
-		runCtx = context.WithoutCancel(runCtx)
+	// grace bounds them instead.
+	//
+	// That reprieve is shared by the sweep. Once handlers have used up a whole
+	// grace of it, the remaining ones run under the cancelled context as it is:
+	// they still run, but are interrupted at their first poll or blocking call.
+	// Otherwise closing the VM of a cancelled request would take a grace for
+	// every coroutine whose handler blocks.
+	vmCtx := v.Context()
+	if vmCtx == nil {
+		vmCtx = context.Background()
 	}
+	runCtx := vmCtx
+	if vmCtx.Err() != nil {
+		runCtx = context.WithoutCancel(vmCtx)
+	}
+	start := time.Now()
 
 	for _, co := range pending {
+		if time.Since(start) >= coroutineStopGrace {
+			runCtx = vmCtx
+		}
 		if !reapCoroutine(v, co, runCtx, sweepDone) {
 			// This coroutine's goroutine is still running Lua against the
 			// family's shared state and did not stop when asked. Waking the
@@ -354,18 +368,25 @@ func reapCoroutines(v *vm.VM, ctx context.Context) {
 //
 // The grace is when this coroutine's handlers stop being given the benefit of
 // the doubt, and the hard bound is the end of the wait entirely; both are per
-// coroutine. Between them the coroutine's VM is told to unwind, which is what
+// coroutine. Between them the coroutine's VM is told to unwind and its context
+// is cancelled, which wakes a handler blocked in a native call; that is what
 // makes the second wait terminate rather than merely expire. sweepDone, when
 // non-nil, is the caller's context: it can end the grace early but never
 // replaces it.
 //
-// The handlers run under v's limits and under runCtx.
+// The handlers run under v's limits and under a context derived from runCtx.
 //
 // Returns whether the coroutine's goroutine actually stopped. A false return
 // means it is still executing Lua against state this VM family shares, so the
 // caller must not start another one alongside it.
 func reapCoroutine(v *vm.VM, co *Coroutine, runCtx context.Context, sweepDone <-chan struct{}) bool {
 	defer func() { _ = recover() }()
+
+	// Terminate only takes effect at an interrupt poll, which a handler blocked
+	// in a channel operation, say, never reaches. Cancelling its context does
+	// wake it, so it needs one that can be cancelled.
+	runCtx, cancel := context.WithCancel(runCtx)
+	defer cancel()
 
 	co.mu.Lock()
 	reap := co.started && co.status == statusSuspended && !co.resumeChClosed
@@ -410,6 +431,7 @@ func reapCoroutine(v *vm.VM, co *Coroutine, runCtx context.Context, sweepDone <-
 		if coVM != nil {
 			coVM.Terminate()
 		}
+		cancel()
 		select {
 		case <-co.doneCh:
 			finished = true
