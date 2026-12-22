@@ -444,3 +444,61 @@ func TestCoroutineInStackOverflowHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A <close> handler blocked in a native call that honours its context is woken
+// when its grace ends, so VM.Close leaks no goroutine, reaches every coroutine,
+// and does not wait a full grace for each one of a cancelled request.
+func TestVMCloseWakesBlockedCloseHandlers(t *testing.T) {
+	const op = `ch:send("bye")`
+	for _, tc := range []struct {
+		name   string
+		op     string
+		cancel bool
+		n      int
+	}{
+		{"cancelled send", op, true, 10},
+		{"cancelled recv", `ch:recv()`, true, 10},
+		{"live send", op, false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v, run := reuseVM(t)
+			v.SetChanProvider(vm.NewDefaultChanProvider())
+			stdlib.Open(v)
+			base := runtime.NumGoroutine()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			v.SetContext(ctx)
+			if _, err := run(`
+				entered = 0
+				local ch = chan.make(0)
+				for i = 1, ` + strconv.Itoa(tc.n) + ` do
+					coroutine.wrap(function()
+						local x <close> = setmetatable({}, {__close = function()
+							entered = entered + 1
+							` + tc.op + `
+						end})
+						coroutine.yield()
+					end)()
+				end`); err != nil {
+				t.Fatal(err)
+			}
+			if tc.cancel {
+				cancel()
+			}
+			start := time.Now()
+			v.Close(context.Background())
+			if d := time.Since(start); d > 4*time.Second {
+				t.Errorf("Close took %v", d)
+			}
+			for i := 0; runtime.NumGoroutine() > base && i < 100; i++ {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if n := runtime.NumGoroutine() - base; n > 0 {
+				t.Errorf("%d goroutines leaked", n)
+			}
+			if got := v.GetGlobal("entered").String(); got != strconv.Itoa(tc.n) {
+				t.Errorf("%s handlers ran, want %d", got, tc.n)
+			}
+		})
+	}
+}
