@@ -36,22 +36,13 @@ type VM struct {
 	tbcVars        []int
 	skipTBCCleanup bool // when true, ProtectedCall error recovery skips TBC cleanup
 
-	// closingCoroutine is set when a coroutine is being force-closed via
-	// coroutine.close. When true, ProtectedCall re-panics all errors so
-	// that __close handler errors propagate through any pcall/xpcall
-	// boundaries in the coroutine's call stack.
+	// closingCoroutine is set when a coroutine is about to be force-closed by
+	// coroutine.close; the CloseAllTBC pass that follows consumes it.
+	// coroutineClosed is set once that pass is over: the coroutine's suspended
+	// frames are then only unwinding, and no recover among them may treat the
+	// panic carrying the close error as an error of its own.
 	closingCoroutine bool
-
-	// protectedCallDepth counts the current nesting of ProtectedCall on the
-	// goroutine stack. closingCoroutineDepth records this depth at the moment
-	// coroutine.close begins running __close handlers. Only ProtectedCall
-	// frames that were already on the stack when closing began (entry depth
-	// <= closingCoroutineDepth — i.e. the coroutine's suspended pcall/xpcall
-	// frames) must re-panic so __close errors reach coroutine.close. A pcall
-	// created *inside* a __close handler runs at a deeper level and must catch
-	// its own errors normally.
-	protectedCallDepth    int
-	closingCoroutineDepth int
+	coroutineClosed  bool
 
 	// State shared with every coroutine VM of this family (see vmState).
 	state *vmState
@@ -425,6 +416,11 @@ func (vm *VM) callMsgHandler(msgh Value, errVal Value, errorCallStack []callFram
 
 	// Save and increase max call depth for handler headroom
 	savedMaxCallDepth := vm.limits.MaxCallDepth
+	defer func() {
+		// Deferred so that an os.exit in the handler leaves the VM as it was.
+		vm.limits.MaxCallDepth = savedMaxCallDepth
+		vm.callStack = truncatedStack
+	}()
 	if vm.limits.MaxCallDepth >= 0 {
 		needed := vm.callDepthBase + len(errorCallStack) + 200
 		if needed > vm.limits.MaxCallDepth {
@@ -449,6 +445,9 @@ func (vm *VM) callMsgHandler(msgh Value, errVal Value, errorCallStack []callFram
 		func() {
 			defer func() {
 				if hr := recover(); hr != nil {
+					if vm.passesProtection(hr) {
+						panic(hr)
+					}
 					panicked = true
 					if le, ok := hr.(*LuaError); ok {
 						nextErr = le.Value
@@ -461,8 +460,8 @@ func (vm *VM) callMsgHandler(msgh Value, errVal Value, errorCallStack []callFram
 			}()
 			vm.callStack = errorCallStack
 			exit := vm.EnterNonYieldable()
+			defer exit()
 			hResults, hErr = vm.protectedCall(msgh, []Value{errv})
-			exit()
 		}()
 		if panicked {
 			return nil, true, nextErr
@@ -516,8 +515,6 @@ func (vm *VM) callMsgHandler(msgh Value, errVal Value, errorCallStack []callFram
 		}
 	}
 
-	vm.limits.MaxCallDepth = savedMaxCallDepth
-	vm.callStack = truncatedStack
 	vm.msgHandlerUsed = true
 }
 
@@ -592,31 +589,9 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 	savedHookLine := vm.lastHookLine
 	savedHookPC := vm.lastHookPC
 
-	// Record this call's nesting depth so the closingCoroutine re-panic logic
-	// can distinguish suspended frames (which must propagate __close errors)
-	// from pcalls created inside a __close handler (which catch normally).
-	vm.protectedCallDepth++
-	entryDepth := vm.protectedCallDepth
-	defer func() { vm.protectedCallDepth-- }()
-
 	defer func() {
 		if r := recover(); r != nil {
-			// LuaExitError must propagate through all ProtectedCall boundaries
-			if _, isExit := r.(*LuaExitError); isExit {
-				panic(r)
-			}
-			// CoroutineSelfClose (Lua 5.5: coroutine.close on the running
-			// coroutine) propagates through pcall/xpcall — the long-jump
-			// terminates the entire coroutine, not just the protected call.
-			if _, isSelfClose := r.(CoroutineSelfClose); isSelfClose {
-				panic(r)
-			}
-			// When force-closing a coroutine, __close errors must propagate
-			// through the coroutine's *suspended* pcall/xpcall boundaries to
-			// reach coroutine.close. A pcall created inside the __close handler
-			// itself (deeper than the depth at which closing began) must still
-			// catch its own errors normally.
-			if vm.closingCoroutine && entryDepth <= vm.closingCoroutineDepth {
+			if vm.passesProtection(r) {
 				panic(r)
 			}
 			// Like rethook setting L->oldpc when pcall returns, give the
@@ -724,22 +699,6 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 
 			// Close TBC variables AFTER the message handler has run.
 			if !skipTBC {
-				// Remove to-be-closed variables created in frames at or above
-				// savedTop BEFORE calling __close to prevent double-close.
-				//
-				// Using stack index level is more robust than relying on append-only
-				// tbcVars growth, because close operations during unwinding may
-				// mutate tbcVars ordering/length.
-				var tbcToClose []int
-				kept := vm.tbcVars[:0]
-				for _, idx := range vm.tbcVars {
-					if idx >= savedTop {
-						tbcToClose = append(tbcToClose, idx)
-					} else {
-						kept = append(kept, idx)
-					}
-				}
-				vm.tbcVars = kept
 				// Extract the Lua error value to pass to __close handlers
 				var closeErrVal Value
 				if vm.msgHandlerUsed {
@@ -752,27 +711,18 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 				if !msgh.IsNil() {
 					vm.msgHandler = msgh
 				}
-				// Use callCloseHandlers to protect each __close call individually.
-				// If a handler errors, it replaces err but other handlers still run.
-				var closeErrorOccurred bool
-				func() {
-					defer func() {
-						if closeR := recover(); closeR != nil {
-							closeErrorOccurred = true
-							// __close error replaces original error
-							if le, ok := closeR.(*LuaError); ok {
-								err = le
-							} else {
-								err = fmt.Errorf("%v", closeR)
-							}
-						}
-					}()
-					vm.callCloseHandlers(tbcToClose, closeErrVal, true, !msgh.IsNil())
-				}()
+				// Close the variables declared in frames at or above savedTop.
+				// If a handler errors, its error replaces err but the other
+				// handlers still run.
+				closeErr := vm.closeHandlersProtected(savedTop, closeErrVal, true, !msgh.IsNil())
 				vm.msgHandler = Nil
 
-				if closeErrorOccurred && !msgh.IsNil() && vm.msgHandlerUsed {
-					err = &LuaError{Value: vm.msgHandlerResult}
+				if closeErr != nil {
+					if !msgh.IsNil() {
+						err = &LuaError{Value: vm.msgHandlerResult}
+					} else {
+						err = panicError(closeErr)
+					}
 				}
 			}
 			// Restore vm.top after __close handlers are done.
@@ -1208,16 +1158,13 @@ func (vm *VM) CoroutineID() int {
 	return vm.coroutineID
 }
 
-// EnterClosingCoroutine sets the closingCoroutine flag so that ProtectedCall
-// re-panics all errors, allowing __close errors to propagate through
-// pcall/xpcall boundaries during coroutine.close.
+// EnterClosingCoroutine declares that the next CloseAllTBC runs on behalf of
+// coroutine.close. Once that pass is over, a __close error it raises
+// propagates through the pcall/xpcall boundaries the coroutine was suspended
+// in, all the way to coroutine.close. Protected calls made by the __close
+// handlers themselves still catch their own errors.
 func (vm *VM) EnterClosingCoroutine() {
 	vm.closingCoroutine = true
-	// Record the ProtectedCall nesting depth at this point. The suspended
-	// pcall/xpcall frames of the coroutine sit at depths <= this value and
-	// must re-panic so __close errors reach coroutine.close. pcalls created
-	// later inside a __close handler sit at deeper depths and catch normally.
-	vm.closingCoroutineDepth = vm.protectedCallDepth
 }
 
 // CallCoroutine calls a closure as a coroutine, with yield support.
@@ -1253,38 +1200,20 @@ func (vm *VM) ClosePendingTBC(errVal Value, hasError bool) (finalErr error) {
 	if len(vm.tbcVars) == 0 {
 		return nil
 	}
-	// When a coroutine is already dead/errored and coroutine.close runs its
-	// pending __close handlers, Lua 5.4 does not expose the stale suspended
-	// frames through debug APIs during the close callbacks.
-	savedCallStack := vm.callStack
-	vm.callStack = vm.callStack[:0]
-	defer func() {
-		vm.callStack = savedCallStack
-	}()
 	// The handlers run on the *resumer's* goroutine against the dead
 	// coroutine's VM, so the coroutine's yield/resume channels are still
-	// installed but nobody is servicing them: a coroutine.yield() in a handler
-	// would park that goroutine forever. Reference Lua closes these variables
-	// from C (lua_closethread), where yielding is not allowed, so enter a
-	// non-yieldable region and let yield raise the usual C-call-boundary error.
-	exit := vm.EnterNonYieldable()
-	defer exit()
-	tbcToClose := make([]int, len(vm.tbcVars))
-	copy(tbcToClose, vm.tbcVars)
-	vm.tbcVars = vm.tbcVars[:0]
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				if le, ok := r.(*LuaError); ok {
-					finalErr = le
-				} else {
-					finalErr = fmt.Errorf("%v", r)
-				}
-			}
-		}()
-		vm.callCloseHandlers(tbcToClose, errVal, hasError, false)
-	}()
-	return finalErr
+	// installed but nobody is servicing them: closeDetachedTBC keeps a
+	// coroutine.yield() in a handler from parking that goroutine forever.
+	if vm.EnterCloseChain() {
+		vm.ExitCloseChain()
+		vm.tbcVars = vm.tbcVars[:0]
+		return &LuaError{Value: NewString("C stack overflow")}
+	}
+	defer vm.ExitCloseChain()
+	if r := vm.closeDetachedTBC(errVal, hasError, true); r != nil {
+		return panicError(r)
+	}
+	return nil
 }
 
 // ClearCallStack empties the call stack so debug.getinfo level queries return

@@ -1,7 +1,5 @@
 package vm
 
-import "fmt"
-
 // Upvalue management
 
 // findOpenUpvalue returns the open upvalue already bound to the given stack
@@ -36,15 +34,7 @@ func (vm *VM) closeUpvalues(level int) {
 
 func (vm *VM) closeUpvaluesWithError(level int, errVal Value, hasError bool) {
 	// Close all upvalues with stack index >= level
-	remaining := vm.openUpvalues[:0]
-	for _, uv := range vm.openUpvalues {
-		if uv.stackIdx >= level {
-			uv.Close()
-		} else {
-			remaining = append(remaining, uv)
-		}
-	}
-	vm.openUpvalues = remaining
+	vm.closeOpenUpvalues(level)
 
 	// Call __close metamethods on TBC variables in reverse order
 	// (most recently declared first). Unlike callCloseHandlers (used in
@@ -85,99 +75,150 @@ func (vm *VM) closeUpvaluesWithError(level int, errVal Value, hasError bool) {
 	}
 }
 
-// callCloseHandlers calls __close metamethods on a list of TBC variable indices
-// in reverse order. Each call is individually protected so that all handlers run
-// even if one errors. If any handler errors, the last error is re-raised after
-// all handlers have been called.
-func (vm *VM) callCloseHandlers(indices []int, errVal Value, hasError bool, useMsgHandler bool) {
-	// Guard against unbounded Go-stack recursion. When an erroring __close
-	// handler declares its own to-be-closed variable that errors again, the Lua
-	// callStack is unwound by the per-handler recover below, so checkCallDepth
-	// never fires — but each recovery recurses back into callCloseHandlers on
-	// the Go stack, overflowing the host process (a host crash).
-	// Bound the close-chain depth (the counter is shared with coroutine.close)
-	// and raise a catchable "C stack overflow" instead, matching reference Lua.
-	if vm.EnterCloseChain() {
-		vm.ExitCloseChain()
-		panic(&LuaError{Value: NewString(vm.runtimeError("%s", "C stack overflow").Error())})
+// callCloseHandlers runs the __close metamethods of every pending to-be-closed
+// variable at or above the given stack level, most recently declared first.
+// Each call is individually protected, so all handlers run even if some error;
+// an error replaces the one later handlers receive. It returns the panic value
+// of the last handler that errored, or nil.
+//
+// Each entry leaves vm.tbcVars only when its handler is about to run (like
+// poptbclist in luaF_close). A handler that yields therefore leaves the
+// remaining variables where CloseAllTBC finds them if the coroutine is closed
+// instead of resumed.
+//
+// Panics that are not errors (see passesProtection) end the pass and
+// propagate to the caller. The exception is a self-close when endOnSelfClose
+// is set, because the coroutine is being closed by somebody else: with no
+// coroutine body left to terminate, it only ends the pass.
+func (vm *VM) callCloseHandlers(level int, errVal Value, hasError, useMsgHandler, endOnSelfClose bool) (lastErr interface{}) {
+	savedCallStackLen := len(vm.callStack)
+	savedTop := vm.top
+	defer func() { vm.top = savedTop }()
+
+	// A handler that errors may leave to-be-closed variables of its own
+	// behind; they are next in line and are closed with that error. nested
+	// holds, for each level of such leftovers, the length vm.tbcVars had
+	// below it. The callStack is unwound between handlers, so checkCallDepth
+	// never sees a handler that keeps declaring variables and erroring:
+	// charge each level to the close chain, which bounds it.
+	var nested []int
+	defer func() {
+		for range nested {
+			vm.ExitCloseChain()
+		}
+	}()
+
+	recordError := func(r interface{}) {
+		r = vm.locatePanic(r)
+		lastErr = r
+		hasError = true
+		errVal = panicErrorValue(r)
+		if useMsgHandler && !vm.msgHandler.IsNil() {
+			// Every error raised by a handler goes through xpcall's message
+			// handler, even one that re-raises the value it was given.
+			errStack := make([]callFrame, len(vm.callStack))
+			copy(errStack, vm.callStack)
+			msgh := vm.msgHandler
+			vm.msgHandler = Nil
+			vm.callMsgHandler(msgh, errVal, errStack)
+			vm.msgHandler = msgh
+			errVal = vm.msgHandlerResult
+		}
+		// Restore call stack in case the panic left it dirty
+		if len(vm.callStack) > savedCallStackLen {
+			vm.callStack = vm.callStack[:savedCallStackLen]
+		}
 	}
-	defer vm.ExitCloseChain()
 
-	var lastPanic interface{}
-	for i := len(indices) - 1; i >= 0; i-- {
-		savedTbcLen := len(vm.tbcVars)
-		savedCallStackLen := len(vm.callStack)
+	for {
+		pos := len(vm.tbcVars) - 1
+		if pos < 0 || vm.tbcVars[pos] < level {
+			return lastErr
+		}
+		stackIdx := vm.tbcVars[pos]
+		vm.tbcVars = vm.tbcVars[:pos]
+		for len(nested) > 0 && pos < nested[len(nested)-1] {
+			nested = nested[:len(nested)-1]
+			vm.ExitCloseChain()
+		}
+
+		// Run the handler above the variable being closed. A leftover variable
+		// of a failed handler sits above savedTop, with others possibly
+		// between the two.
+		vm.top = savedTop
+		if stackIdx >= vm.top {
+			vm.top = stackIdx + 1
+		}
+		errored := false
 		func() {
-			savedTop := vm.top
 			defer func() {
-				vm.top = savedTop
 				if r := recover(); r != nil {
-					r = vm.locatePanic(r)
-					lastPanic = r
-					// A handler errored: subsequent handlers now run in an error
-					// context (they receive an error object even if it is nil).
-					hasError = true
-					// Update errVal for subsequent handlers (Lua 5.4 behavior:
-					// __close receives the most recent error)
-					prevErrVal := errVal
-					rawErrVal := errVal
-					if le, ok := r.(*LuaError); ok {
-						rawErrVal = le.Value
-					} else {
-						rawErrVal = NewString(fmt.Sprintf("%v", r))
-					}
-					errVal = rawErrVal
-
-					// Save the call stack snapshot for the message handler.
-					// The last error's stack will be used by ProtectedCall
-					// to call xpcall's message handler.
-					if useMsgHandler && !vm.msgHandler.IsNil() && !rawErrVal.RawEqual(prevErrVal) {
-						vm.lastErrorCallStack = make([]callFrame, len(vm.callStack))
-						copy(vm.lastErrorCallStack, vm.callStack)
-						vm.callMsgHandler(vm.msgHandler, rawErrVal, vm.lastErrorCallStack)
-						if vm.msgHandlerUsed {
-							errVal = vm.msgHandlerResult
+					if sc, ok := r.(CoroutineSelfClose); ok && endOnSelfClose {
+						// The self-close has run the remaining handlers.
+						if sc.HasErr {
+							lastErr = sc.Err
 						}
+						return
 					}
-
-					// Restore call stack in case the panic left it dirty
-					if len(vm.callStack) > savedCallStackLen {
-						vm.callStack = vm.callStack[:savedCallStackLen]
+					if vm.passesProtection(r) {
+						panic(r)
 					}
-					// Close TBC variables created inside the failed handler.
-					// A __close function may itself declare TBC variables; if it
-					// errors, those inner TBC vars must be closed with the error
-					// propagated as their msg argument.
-					if len(vm.tbcVars) > savedTbcLen {
-						innerTBC := make([]int, len(vm.tbcVars)-savedTbcLen)
-						copy(innerTBC, vm.tbcVars[savedTbcLen:])
-						vm.tbcVars = vm.tbcVars[:savedTbcLen]
-						func() {
-							defer func() {
-								if innerR := recover(); innerR != nil {
-									innerR = vm.locatePanic(innerR)
-									lastPanic = innerR
-									if le, ok := innerR.(*LuaError); ok {
-										errVal = le.Value
-									} else {
-										errVal = NewString(fmt.Sprintf("%v", innerR))
-									}
-								}
-							}()
-							vm.callCloseHandlers(innerTBC, errVal, hasError, useMsgHandler)
-						}()
-					}
+					errored = true
+					recordError(r)
 				}
 			}()
-			vm.callCloseMetamethod(indices[i], errVal, hasError)
+			vm.callCloseMetamethod(stackIdx, errVal, hasError)
 		}()
+		if !errored {
+			continue
+		}
+
+		// The failed handler's frames are gone and later handlers reuse their
+		// slots, so detach the variables its closures captured.
+		vm.closeOpenUpvalues(savedTop)
+		if len(vm.tbcVars) > pos {
+			if vm.EnterCloseChain() {
+				vm.ExitCloseChain()
+				vm.tbcVars = vm.tbcVars[:pos]
+				recordError(&LuaError{Value: NewString(vm.runtimeError("%s", "C stack overflow").Error())})
+				continue
+			}
+			nested = append(nested, pos)
+		}
 	}
-	// Re-raise the last __close handler error after all handlers have run.
-	// This panic propagates to ProtectedCall's recover(), which converts it
-	// to an error return. The re-raise ensures the error is not silently lost.
-	if lastPanic != nil {
-		panic(lastPanic)
+}
+
+// closeHandlersProtected is callCloseHandlers for the end of a protected call
+// that failed. Go recursion through nested protected calls inside
+// __close handlers is bounded by the close chain, which reports a "C stack
+// overflow" instead of running the handlers once it is exhausted.
+func (vm *VM) closeHandlersProtected(level int, errVal Value, hasError bool, useMsgHandler bool) interface{} {
+	defer vm.ExitCloseChain()
+	if vm.EnterCloseChain() {
+		n := len(vm.tbcVars)
+		for n > 0 && vm.tbcVars[n-1] >= level {
+			n--
+		}
+		if n == len(vm.tbcVars) {
+			return nil
+		}
+		vm.tbcVars = vm.tbcVars[:n]
+		return &LuaError{Value: NewString(vm.runtimeError("%s", "C stack overflow").Error())}
 	}
+	return vm.callCloseHandlers(level, errVal, hasError, useMsgHandler, false)
+}
+
+// closeOpenUpvalues closes every open upvalue at or above the given stack level.
+func (vm *VM) closeOpenUpvalues(level int) {
+	remaining := vm.openUpvalues[:0]
+	for _, uv := range vm.openUpvalues {
+		if uv.stackIdx >= level {
+			uv.Close()
+		} else {
+			remaining = append(remaining, uv)
+		}
+	}
+	vm.openUpvalues = remaining
 }
 
 // CloseAllTBC closes all to-be-closed variables in the VM.
@@ -185,78 +226,44 @@ func (vm *VM) callCloseHandlers(indices []int, errVal Value, hasError bool, useM
 // If any __close handler panics, the last panic is re-raised after
 // all handlers have run, so the error propagates to runCoroutine.
 func (vm *VM) CloseAllTBC() {
-	if len(vm.tbcVars) == 0 {
-		return
+	// Closing on behalf of coroutine.close: once this pass is over the
+	// coroutine only unwinds. Take the flag now, so a pass nested in one of
+	// the handlers (a self-close, os.exit) is not mistaken for this one.
+	closing := vm.closingCoroutine
+	vm.closingCoroutine = false
+
+	var lastErr interface{}
+	if len(vm.tbcVars) > 0 {
+		lastErr = vm.closeDetachedTBC(Nil, false, closing)
 	}
-	// coroutine.close runs __close handlers against a dead/suspended coroutine.
+	if closing {
+		vm.coroutineClosed = true
+	}
+	if lastErr != nil {
+		panic(lastErr)
+	}
+}
+
+// closeDetachedTBC runs every pending __close handler the way lua_closethread
+// does: outside the frames that declared the variables, without the message
+// handler of any xpcall those frames were in, and unable to yield.
+func (vm *VM) closeDetachedTBC(errVal Value, hasError, endOnSelfClose bool) (lastErr interface{}) {
 	// Lua 5.4 does not expose the coroutine's previously suspended frames to
-	// debug.getinfo/debug.traceback from inside those handlers, so temporarily
-	// detach the old call stack while the close handlers execute.
-	// Use an empty slice (not nil) so append in callMetamethod works correctly,
-	// and preserve vm.top so new frames start above the TBC variables.
+	// debug.getinfo/debug.traceback from inside these handlers, so detach the
+	// old call stack while they execute. vm.top is preserved so new frames
+	// start above the TBC variables.
 	savedCallStack := vm.callStack
-	vm.callStack = vm.callStack[:0]
+	savedMsgHandler := vm.msgHandler
+	vm.callStack = nil
+	vm.msgHandler = Nil
 	defer func() {
 		vm.callStack = savedCallStack
+		vm.msgHandler = savedMsgHandler
 	}()
-	// Run __close handlers in a non-yieldable context (matches Lua 5.4).
-	// coroutine.close runs handlers where yield is not allowed.
 	exit := vm.EnterNonYieldable()
 	defer exit()
-	tbcToClose := make([]int, len(vm.tbcVars))
-	copy(tbcToClose, vm.tbcVars)
-	vm.tbcVars = nil
-	// Protect each handler individually so all handlers run even if
-	// one errors. The last error is re-raised so coroutine.close can
-	// report it. Chain errVal through handlers (Lua 5.4 behavior).
-	var lastPanic interface{}
-	errVal := Nil
-	hasError := false
-	for i := len(tbcToClose) - 1; i >= 0; i-- {
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					r = vm.locatePanic(r)
-					lastPanic = r
-					hasError = true
-					if le, ok := r.(*LuaError); ok {
-						errVal = le.Value
-					} else {
-						errVal = NewString(fmt.Sprintf("%v", r))
-					}
-					// Close any to-be-closed variables the failed handler
-					// declared in its own scope. This mirrors normal scope-exit
-					// unwinding: a recursive erroring __close chain then hits the
-					// close-depth guard in callCloseHandlers and surfaces
-					// "C stack overflow" like reference Lua, instead of dropping
-					// the inner variables and returning the innermost error.
-					if len(vm.tbcVars) > 0 {
-						inner := make([]int, len(vm.tbcVars))
-						copy(inner, vm.tbcVars)
-						vm.tbcVars = nil
-						func() {
-							defer func() {
-								if ir := recover(); ir != nil {
-									ir = vm.locatePanic(ir)
-									lastPanic = ir
-									if le, ok := ir.(*LuaError); ok {
-										errVal = le.Value
-									} else {
-										errVal = NewString(fmt.Sprintf("%v", ir))
-									}
-								}
-							}()
-							vm.callCloseHandlers(inner, errVal, hasError, false)
-						}()
-					}
-				}
-			}()
-			vm.callCloseMetamethod(tbcToClose[i], errVal, hasError)
-		}()
-	}
-	if lastPanic != nil {
-		panic(lastPanic)
-	}
+
+	return vm.callCloseHandlers(0, errVal, hasError, false, endOnSelfClose)
 }
 
 // callCloseMetamethod calls the __close metamethod on a TBC variable.
