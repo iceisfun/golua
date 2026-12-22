@@ -513,7 +513,7 @@ func (p *parser) parseForStmt() ast.Stmt {
 	// Report both options like Lua 5.4 does.
 	if !p.check(token.Type(',')) && !p.check(token.IN) {
 		p.errorf("'=' or 'in' expected%s", p.nearClause())
-		return &ast.DoStmt{P: pos}
+		return nil
 	}
 	return p.parseForInStmt(pos, openLine, name)
 }
