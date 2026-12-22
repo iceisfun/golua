@@ -21,9 +21,9 @@
 //
 // The directive header is the contiguous prefix of the source consisting
 // of an optional shebang line (#!...), blank lines, and short comments
-// (-- ...). The header ends at the first line that is neither blank nor
-// a short comment. Long comments (--[[ ]]) terminate the header without
-// being scanned.
+// (-- ...). A leading UTF-8 byte order mark is ignored. The header ends at
+// the first line that is neither blank nor a short comment. Long comments
+// (--[[ ]], --[==[ ]==]) terminate the header without being scanned.
 //
 // # Directive syntax
 //
@@ -63,7 +63,7 @@ type entry struct {
 func Parse(src string) (*File, error) {
 	f := &File{index: map[string][]int{}}
 
-	rest := src
+	rest := strings.TrimPrefix(src, "\ufeff")
 	if strings.HasPrefix(rest, "#!") {
 		if i := strings.IndexByte(rest, '\n'); i >= 0 {
 			rest = rest[i+1:]
@@ -85,7 +85,7 @@ func Parse(src string) (*File, error) {
 		}
 
 		body := trimmed[2:]
-		if strings.HasPrefix(body, "[[") || strings.HasPrefix(body, "[=") {
+		if opensLongBracket(body) {
 			break
 		}
 
@@ -103,6 +103,14 @@ func Parse(src string) (*File, error) {
 	}
 
 	return f, nil
+}
+
+// opensLongBracket reports whether s starts with a long bracket: '[', zero or
+// more '=', then '['. Anything else after "--", such as "[=== banner", is a
+// short comment.
+func opensLongBracket(s string) bool {
+	rest, ok := strings.CutPrefix(s, "[")
+	return ok && strings.HasPrefix(strings.TrimLeft(rest, "="), "[")
 }
 
 // nextLine returns the next line (without its terminating newline) and

@@ -344,3 +344,25 @@ return run()
 		t.Errorf("imports = %v, want %v", imports, want)
 	}
 }
+
+func TestByteOrderMark(t *testing.T) {
+	for _, src := range []string{"\ufeff-- @disabled\n", "\ufeff#!/usr/bin/env lua\n-- @disabled\n"} {
+		if !mustParse(t, src).Has("disabled") {
+			t.Errorf("%q: Has(disabled) = false", src)
+		}
+	}
+}
+
+// Only '[', '='*, '[' opens a long comment; anything else is a short one.
+func TestLongBracketDetection(t *testing.T) {
+	for _, src := range []string{"--[=== banner ===\n-- @disabled\n", "--[=\n-- @disabled\n", "--[ x\n-- @disabled\n"} {
+		if !mustParse(t, src).Has("disabled") {
+			t.Errorf("%q: Has(disabled) = false", src)
+		}
+	}
+	for _, src := range []string{"--[[\n-- @disabled\n]]\n", "--[==[\n-- @disabled\n]==]\n"} {
+		if mustParse(t, src).Has("disabled") {
+			t.Errorf("%q: a long comment must end the header", src)
+		}
+	}
+}
