@@ -2,7 +2,6 @@ package glob
 
 import (
 	"unicode"
-	"unicode/utf8"
 )
 
 // MatchNamed reports whether text matches pattern and, if so,
@@ -27,12 +26,12 @@ func matchHelper(p, t string, caps map[string]string) (bool, map[string]string, 
 	if p == "" {
 		return t == "", caps, nil
 	}
-	r, size := utf8.DecodeRuneInString(p)
+	r, size := decodeRune(p)
 	switch r {
 	case '*':
 		// Skip over any consecutive '*'
 		for {
-			r2, s2 := utf8.DecodeRuneInString(p)
+			r2, s2 := decodeRune(p)
 			if r2 != '*' {
 				break
 			}
@@ -54,7 +53,7 @@ func matchHelper(p, t string, caps map[string]string) (bool, map[string]string, 
 			if i == len(t) {
 				break
 			}
-			_, sz := utf8.DecodeRuneInString(t[i:])
+			_, sz := decodeRune(t[i:])
 			i += sz
 		}
 		return false, copyMap(caps), nil
@@ -63,7 +62,7 @@ func matchHelper(p, t string, caps map[string]string) (bool, map[string]string, 
 		if t == "" {
 			return false, copyMap(caps), nil
 		}
-		_, tsz := utf8.DecodeRuneInString(t)
+		_, tsz := decodeRune(t)
 		return matchHelper(p[size:], t[tsz:], caps)
 
 	case '[':
@@ -75,7 +74,7 @@ func matchHelper(p, t string, caps map[string]string) (bool, map[string]string, 
 		if t == "" {
 			return false, copyMap(caps), nil
 		}
-		tr, tsz := utf8.DecodeRuneInString(t)
+		tr, tsz := decodeRune(t)
 		ok, rest, err := matchCharClass(p, tr)
 		if err != nil {
 			return false, nil, err
@@ -90,11 +89,11 @@ func matchHelper(p, t string, caps map[string]string) (bool, map[string]string, 
 		if p == "" {
 			return false, nil, ErrBadPattern
 		}
-		rEsc, escSize := utf8.DecodeRuneInString(p)
+		rEsc, escSize := decodeRune(p)
 		if t == "" {
 			return false, copyMap(caps), nil
 		}
-		tr, tsz := utf8.DecodeRuneInString(t)
+		tr, tsz := decodeRune(t)
 		if unicode.ToUpper(rEsc) != unicode.ToUpper(tr) {
 			return false, copyMap(caps), nil
 		}
@@ -106,7 +105,7 @@ func matchHelper(p, t string, caps map[string]string) (bool, map[string]string, 
 		nameRunes := []rune{}
 		totalConsumed := 0
 		for len(temp) > 0 {
-			rTemp, sz := utf8.DecodeRuneInString(temp)
+			rTemp, sz := decodeRune(temp)
 			if unicode.IsLetter(rTemp) {
 				nameRunes = append(nameRunes, rTemp)
 				totalConsumed += sz
@@ -132,7 +131,7 @@ func matchHelper(p, t string, caps map[string]string) (bool, map[string]string, 
 				if i == len(t) {
 					break
 				}
-				_, sz := utf8.DecodeRuneInString(t[i:])
+				_, sz := decodeRune(t[i:])
 				i += sz
 			}
 			return false, copyMap(caps), nil
@@ -141,7 +140,7 @@ func matchHelper(p, t string, caps map[string]string) (bool, map[string]string, 
 		if t == "" {
 			return false, copyMap(caps), nil
 		}
-		tr, tsz := utf8.DecodeRuneInString(t)
+		tr, tsz := decodeRune(t)
 		if unicode.ToUpper(r) != unicode.ToUpper(tr) {
 			return false, copyMap(caps), nil
 		}
@@ -152,7 +151,7 @@ func matchHelper(p, t string, caps map[string]string) (bool, map[string]string, 
 		if t == "" {
 			return false, copyMap(caps), nil
 		}
-		tr, tsz := utf8.DecodeRuneInString(t)
+		tr, tsz := decodeRune(t)
 		if unicode.ToUpper(r) != unicode.ToUpper(tr) {
 			return false, copyMap(caps), nil
 		}
@@ -171,7 +170,7 @@ func matchCharClass(p string, ch rune) (bool, string, error) {
 	p = p[1:]
 	negated := false
 	if p != "" {
-		r, sz := utf8.DecodeRuneInString(p)
+		r, sz := decodeRune(p)
 		if r == '^' {
 			negated = true
 			p = p[sz:]
@@ -184,7 +183,7 @@ func matchCharClass(p string, ch rune) (bool, string, error) {
 		if p == "" {
 			return false, "", ErrBadPattern
 		}
-		r, sz := utf8.DecodeRuneInString(p)
+		r, sz := decodeRune(p)
 		// A closing ']' after at least one range ends the class.
 		if r == ']' && nrange > 0 {
 			p = p[sz:]
@@ -196,7 +195,7 @@ func matchCharClass(p string, ch rune) (bool, string, error) {
 			if p == "" {
 				return false, "", ErrBadPattern
 			}
-			lo, sz = utf8.DecodeRuneInString(p)
+			lo, sz = decodeRune(p)
 			p = p[sz:]
 		} else {
 			lo = r
@@ -205,19 +204,19 @@ func matchCharClass(p string, ch rune) (bool, string, error) {
 		hi := lo
 		// If a '-' follows, treat it as a range.
 		if p != "" {
-			r2, sz2 := utf8.DecodeRuneInString(p)
+			r2, sz2 := decodeRune(p)
 			if r2 == '-' {
 				p = p[sz2:]
 				if p == "" {
 					return false, "", ErrBadPattern
 				}
-				r3, sz3 := utf8.DecodeRuneInString(p)
+				r3, sz3 := decodeRune(p)
 				if r3 == '\\' {
 					p = p[sz3:]
 					if p == "" {
 						return false, "", ErrBadPattern
 					}
-					r3, sz3 = utf8.DecodeRuneInString(p)
+					r3, sz3 = decodeRune(p)
 					p = p[sz3:]
 				} else {
 					p = p[sz3:]

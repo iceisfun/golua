@@ -36,7 +36,8 @@
 //	    '\\' c      matches character c
 //	    lo '-' hi   matches character c for lo <= c <= hi
 //
-// All matching is case-insensitive.
+// All matching is case-insensitive. A byte that is not part of a valid UTF-8
+// sequence counts as a single character equal only to the same byte.
 package glob
 
 import (
@@ -74,13 +75,44 @@ func MatchWords(pattern, name string) (matched bool, err error) {
 	return true, nil
 }
 
+// decodeRune is utf8.DecodeRuneInString, except that an invalid byte decodes to
+// a value of its own above unicode.MaxRune, so that different invalid bytes do
+// not all compare equal as utf8.RuneError.
+func decodeRune(s string) (rune, int) {
+	r, n := utf8.DecodeRuneInString(s)
+	if r == utf8.RuneError && n == 1 {
+		return unicode.MaxRune + 1 + rune(s[0]), 1
+	}
+	return r, n
+}
+
+// toUpper is strings.ToUpper, except that it copies invalid UTF-8 bytes through
+// instead of replacing them with utf8.RuneError.
+func toUpper(s string) string {
+	if utf8.ValidString(s) {
+		return strings.ToUpper(s)
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for len(s) > 0 {
+		r, n := decodeRune(s)
+		if r > unicode.MaxRune {
+			b.WriteByte(s[0])
+		} else {
+			b.WriteRune(unicode.ToUpper(r))
+		}
+		s = s[n:]
+	}
+	return b.String()
+}
+
 // Match reports whether name matches the shell pattern.
 // Match requires pattern to match all of name, not just a substring.
 // The only possible returned error is ErrBadPattern, when pattern
 // is malformed. All matching is case-insensitive.
 func Match(pattern, name string) (matched bool, err error) {
-	pattern = strings.ToUpper(pattern)
-	name = strings.ToUpper(name)
+	pattern = toUpper(pattern)
+	name = toUpper(name)
 Pattern:
 	for len(pattern) > 0 {
 		var star bool
@@ -103,9 +135,11 @@ Pattern:
 			return false, err
 		}
 		if star {
-			// Look for match skipping i+1 bytes.
-			for i := 0; i < len(name); i++ {
-				t, ok, err := matchChunk(chunk, name[i+1:])
+			// Look for match skipping one or more whole characters.
+			for i := 0; i < len(name); {
+				_, n := decodeRune(name[i:])
+				i += n
+				t, ok, err := matchChunk(chunk, name[i:])
 				if ok {
 					// if we're the last chunk, make sure we exhausted the name
 					if len(pattern) == 0 && len(t) > 0 {
@@ -165,7 +199,7 @@ func matchChunk(chunk, s string) (rest string, ok bool, err error) {
 		switch chunk[0] {
 		case '[':
 			// character class
-			r, n := utf8.DecodeRuneInString(s)
+			r, n := decodeRune(s)
 			s = s[n:]
 			chunk = chunk[1:]
 			// possibly negated
@@ -217,11 +251,13 @@ func matchChunk(chunk, s string) (rest string, ok bool, err error) {
 			fallthrough
 
 		default:
-			if chunk[0] != s[0] {
+			want, wn := decodeRune(chunk)
+			got, gn := decodeRune(s)
+			if want != got {
 				return "", false, nil
 			}
-			s = s[1:]
-			chunk = chunk[1:]
+			s = s[gn:]
+			chunk = chunk[wn:]
 		}
 	}
 	return s, true, nil
@@ -240,10 +276,7 @@ func getEsc(chunk string) (r rune, nchunk string, err error) {
 			return
 		}
 	}
-	r, n := utf8.DecodeRuneInString(chunk)
-	if r == utf8.RuneError && n == 1 {
-		err = ErrBadPattern
-	}
+	r, n := decodeRune(chunk)
 	nchunk = chunk[n:]
 	if len(nchunk) == 0 {
 		err = ErrBadPattern
