@@ -84,7 +84,7 @@ func (vm *VM) fireHook(event string, line int) {
 	exit := vm.EnterNonYieldable()
 	defer exit()
 
-	var savedFTransfer, savedNTransfer int
+	var savedFTransfer, savedNTransfer int32
 	hasTopFrame := len(vm.callStack) > 0
 	if hasTopFrame && (event == hookEventLine || event == hookEventCount) {
 		top := &vm.callStack[len(vm.callStack)-1]
@@ -95,13 +95,13 @@ func (vm *VM) fireHook(event string, line int) {
 		}()
 	}
 
-	savedCallName := vm.pendingCallName
-	savedCallNameWhat := vm.pendingCallNameWhat
-	vm.pendingCallName = "?"
-	vm.pendingCallNameWhat = "hook"
+	savedCallName := vm.pending.callName
+	savedCallNameWhat := vm.pending.callNameWhat
+	vm.pending.callName = "?"
+	vm.pending.callNameWhat = originHook
 	defer func() {
-		vm.pendingCallName = savedCallName
-		vm.pendingCallNameWhat = savedCallNameWhat
+		vm.pending.callName = savedCallName
+		vm.pending.callNameWhat = savedCallNameWhat
 	}()
 
 	// Ensure vm.top covers the current frame's full register space so the
@@ -169,8 +169,8 @@ func (vm *VM) fireNativeReturnHook(args, results []Value) {
 	copy(vm.stack[retStart:], results)
 	vm.top = retStart + len(results)
 	if len(results) > 0 {
-		nf.ftransfer = retStart - nf.base
-		nf.ntransfer = len(results)
+		nf.ftransfer = int32(retStart - nf.base)
+		nf.ntransfer = int32(len(results))
 	} else {
 		nf.ftransfer = 0
 		nf.ntransfer = 0

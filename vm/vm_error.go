@@ -124,7 +124,7 @@ func (vm *VM) ArgErrorFuncName() (name, nameWhat string) {
 	// Bytecode resolution failed — try global table lookup.
 	n := len(vm.callStack)
 	if n > 0 {
-		fn := vm.callStack[n-1].funcValue
+		fn := vm.callStack[n-1].function()
 		if resolved, ok := vm.lookupNativeFuncName(fn); ok {
 			return resolved, ""
 		}

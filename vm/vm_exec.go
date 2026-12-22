@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/iceisfun/golua/compiler"
@@ -27,7 +28,7 @@ func (vm *VM) makeClosure(frame *callFrame, subProto *compiler.Proto) *Closure {
 			return cl
 		}
 		cl, uv := newFusedClosure(vm, subProto, idx)
-		vm.openUpvalues = append(vm.openUpvalues, uv)
+		vm.addOpenUpvalue(uv)
 		return cl
 	}
 
@@ -45,7 +46,7 @@ func (vm *VM) makeClosure(frame *callFrame, subProto *compiler.Proto) *Closure {
 }
 
 // call invokes a closure with the given arguments and returns results.
-func (vm *VM) call(closure *Closure, args []Value, nResults int) ([]Value, error) {
+func (vm *VM) call(closure *Closure, args []Value) ([]Value, error) {
 	vm.checkCallDepth()
 
 	proto := closure.Proto
@@ -89,26 +90,9 @@ func (vm *VM) call(closure *Closure, args []Value, nResults int) ([]Value, error
 	}
 
 	// Push call frame
-	frame := callFrame{
-		closure:               closure,
-		funcValue:             NewFunction(closure),
-		pc:                    0,
-		base:                  base,
-		nResults:              nResults,
-		isVararg:              proto.IsVarArg,
-		numVararg:             numVararg,
-		varargs:               varargSlice,
-		argc:                  UseVMTop, // Lua frames use vm.top for ArgCount
-		ftransfer:             1,
-		ntransfer:             numParams, // luaD_hookcall counts every parameter slot, nil-filled ones included
-		callName:              vm.pendingCallName,
-		callNameWhat:          vm.pendingCallNameWhat,
-		suppressTracebackName: vm.pendingSuppressTracebackName,
-	}
-	vm.pendingCallName = ""
-	vm.pendingCallNameWhat = ""
-	vm.pendingSuppressTracebackName = false
-	vm.callStack = append(vm.callStack, frame)
+	frame := vm.pushFrame()
+	frame.enterLua(closure, base, &vm.pending)
+	frame.varargs = varargSlice
 
 	// Update vm.top to point past this frame's registers
 	// This ensures nested calls get non-overlapping stack regions
@@ -1531,25 +1515,8 @@ mainLoop:
 					for i := nCopy; i < numParams; i++ {
 						vm.stack[newBase+i] = Nil
 					}
-					vm.callStack = append(vm.callStack, callFrame{
-						closure:               cl,
-						funcValue:             fn,
-						base:                  newBase,
-						nResults:              c - 1,
-						argc:                  UseVMTop, // Lua frames use vm.top for ArgCount
-						ftransfer:             1,
-						ntransfer:             numParams, // luaD_hookcall counts every parameter slot, nil-filled ones included
-						callName:              vm.pendingCallName,
-						callNameWhat:          vm.pendingCallNameWhat,
-						suppressTracebackName: vm.pendingSuppressTracebackName,
-					})
-					vm.pendingCallName = ""
-					vm.pendingCallNameWhat = ""
-					vm.pendingSuppressTracebackName = false
+					vm.pushFrame().enterLua(cl, newBase, &vm.pending)
 					vm.top = newBase + calleeProto.MaxStack
-					// The append may have reallocated the call stack, so the
-					// cached frame pointer must always be re-derived.
-					frame = &vm.callStack[len(vm.callStack)-1]
 					proto = calleeProto
 					code = proto.Code
 					consts = cl.ConstValues()
@@ -1609,7 +1576,6 @@ mainLoop:
 						closure := fn.AsClosure()
 						// Reuse the frame
 						frame.closure = closure
-						frame.funcValue = fn
 						frame.pc = 0
 						frame.isTailCall = true
 						frame.argc = UseVMTop // Lua frame: use vm.top for ArgCount
@@ -1640,14 +1606,11 @@ mainLoop:
 								vm.stack[frame.base+i] = Nil
 							}
 							if numArgs > numParams {
-								frame.numVararg = numArgs - numParams
-								frame.varargs = make([]Value, frame.numVararg)
-								copy(frame.varargs, args[numParams:numParams+frame.numVararg])
+								frame.varargs = make([]Value, numArgs-numParams)
+								copy(frame.varargs, args[numParams:])
 							} else {
-								frame.numVararg = 0
 								frame.varargs = nil
 							}
-							frame.isVararg = true
 						} else {
 							for i := 0; i < numParams && i < numArgs; i++ {
 								vm.stack[frame.base+i] = args[i]
@@ -1662,8 +1625,6 @@ mainLoop:
 							// frame state, so it has to be cleared, or
 							// debug.getlocal(level, -n) reports the dead caller's
 							// extra arguments — and setlocal writes into them.
-							frame.isVararg = false
-							frame.numVararg = 0
 							frame.varargs = nil
 						}
 
@@ -1698,7 +1659,7 @@ mainLoop:
 						// Set transfer info for the tail call target so call hooks
 						// see the correct arguments via ftransfer/ntransfer.
 						frame.ftransfer = 1
-						frame.ntransfer = min(numArgs, numParams)
+						frame.ntransfer = int32(min(numArgs, numParams))
 
 						// Fire tail call hook AFTER frame is updated with new closure
 						// and parameters are on the stack, so debug.getinfo and
@@ -1741,10 +1702,10 @@ mainLoop:
 						// Push native call frame
 						nativeFrame := callFrame{
 							base:      nativeBase,
-							argc:      len(args),
-							funcValue: fn,
+							argc:      int32(len(args)),
+							native:    fn.ptr.(*nativeFuncBox),
 							ftransfer: 1,
-							ntransfer: len(args),
+							ntransfer: int32(len(args)),
 						}
 						vm.callStack = append(vm.callStack, nativeFrame)
 						// The native gets an ordinary pair of call/return hook
@@ -1796,7 +1757,7 @@ mainLoop:
 						if hooked {
 							lf := &vm.callStack[len(vm.callStack)-1]
 							lf.ftransfer = 0
-							lf.ntransfer = nResults
+							lf.ntransfer = int32(nResults)
 							vm.fireReturnHook()
 						}
 						if vm.hookMask != 0 {
@@ -1847,46 +1808,48 @@ mainLoop:
 					continue mainLoop
 				}
 
-			case compiler.OP_RETURN:
-				a, b, c := inst.A(), inst.B(), inst.C()
-				_ = c // c contains info about closing upvalues
-
-				// Collect return values BEFORE closing upvalues, since closeUpvalues
-				// may modify the stack (running __close metamethods).
-				// Use a stack-local buffer to survive __close clobbering vm.retBuf.
+			case compiler.OP_RETURN, compiler.OP_RETURN0, compiler.OP_RETURN1:
+				a := inst.A()
 				var nret int
-				if b == 0 {
-					nret = vm.top - (frame.base + a)
-				} else {
-					nret = b - 1
+				switch op {
+				case compiler.OP_RETURN0:
+				case compiler.OP_RETURN1:
+					nret = 1
+				default:
+					nret = inst.B() - 1
+					if nret < 0 {
+						nret = vm.top - (frame.base + a)
+					}
 				}
-				var localBuf [8]Value
-				var saved []Value
-				if nret <= len(localBuf) {
-					saved = localBuf[:nret]
-				} else {
-					saved = make([]Value, nret)
+				// The results can be handed over straight from the registers:
+				// closing upvalues only reads those.
+				results := vm.stack[frame.base+a : frame.base+a+nret]
+				vm.closeOpenUpvalues(frame.base)
+				if hooked || vm.tbcPending(frame.base) {
+					// __close metamethods and the return hook run Lua code, which
+					// can write both the registers and vm.retBuf, so save the
+					// results first. Lua 5.4 runs __close before the return hook
+					// for the function itself.
+					results = slices.Clone(results)
+					vm.closeUpvalues(frame.base)
+					// Both may also have grown (reallocated) the call stack.
+					frame = &vm.callStack[len(vm.callStack)-1]
+					frame.ftransfer = int32(a + 1)
+					if op == compiler.OP_RETURN0 {
+						// ntransfer == 0 means the reference never records
+						// transfer info for this return, so
+						// debug.getinfo(..., "r") reports 0/0.
+						frame.ftransfer = 0
+					}
+					frame.ntransfer = int32(nret)
+					vm.fireReturnHook()
 				}
-				copy(saved, vm.stack[frame.base+a:frame.base+a+nret])
-
-				// Close upvalues and run __close metamethods BEFORE the return hook.
-				// Lua 5.4 runs __close before the return hook for the function itself.
-				vm.closeUpvalues(frame.base)
-				// __close re-enters the VM and may have grown (reallocated) the
-				// call stack, leaving the cached frame pointer aimed at the old
-				// backing array.
-				frame = &vm.callStack[len(vm.callStack)-1]
-
-				// Fire return hook after __close metamethods
-				frame.ftransfer = a + 1
-				frame.ntransfer = nret
-				vm.fireReturnHook()
 
 				// In-loop frame (pushed by the OP_CALL fast path): pop it and
 				// store the results into the caller's registers without
-				// unwinding to Go. saved is only read by popInLoopFrame.
+				// unwinding to Go.
 				if len(vm.callStack) > entryDepth {
-					vm.popInLoopFrame(saved)
+					vm.popInLoopFrame(results)
 					frame = &vm.callStack[len(vm.callStack)-1]
 					proto = frame.closure.Proto
 					code = proto.Code
@@ -1894,52 +1857,12 @@ mainLoop:
 					continue mainLoop
 				}
 
-				// Copy to vm.retBuf AFTER close handlers have finished
+				// vm.call clears the registers, so the results move out of them.
 				if nret <= len(vm.retBuf) {
-					copy(vm.retBuf[:nret], saved)
+					copy(vm.retBuf[:nret], results)
 					return vm.retBuf[:nret], nil
 				}
-				return saved, nil
-
-			case compiler.OP_RETURN0:
-				vm.closeUpvalues(frame.base)
-				// __close re-enters the VM and may have grown (reallocated) the
-				// call stack, leaving the cached frame pointer aimed at the old
-				// backing array.
-				frame = &vm.callStack[len(vm.callStack)-1]
-				// ntransfer == 0 means the reference never records transfer info
-				// for this return, so debug.getinfo(..., "r") reports 0/0.
-				frame.ftransfer = 0
-				frame.ntransfer = 0
-				vm.fireReturnHook()
-				if len(vm.callStack) > entryDepth {
-					vm.popInLoopFrame(nil)
-					frame = &vm.callStack[len(vm.callStack)-1]
-					proto = frame.closure.Proto
-					code = proto.Code
-					consts = frame.closure.ConstValues()
-					continue mainLoop
-				}
-				return nil, nil
-
-			case compiler.OP_RETURN1:
-				a := inst.A()
-				result := vm.stack[frame.base+a]
-				vm.closeUpvalues(frame.base)
-				frame = &vm.callStack[len(vm.callStack)-1]
-				frame.ftransfer = a + 1
-				frame.ntransfer = 1
-				vm.fireReturnHook()
-				vm.retBuf[0] = result
-				if len(vm.callStack) > entryDepth {
-					vm.popInLoopFrame(vm.retBuf[:1])
-					frame = &vm.callStack[len(vm.callStack)-1]
-					proto = frame.closure.Proto
-					code = proto.Code
-					consts = frame.closure.ConstValues()
-					continue mainLoop
-				}
-				return vm.retBuf[:1], nil
+				return slices.Clone(results), nil
 
 			case compiler.OP_FORLOOP:
 				a, bx := inst.A(), inst.Bx()
@@ -2186,7 +2109,7 @@ mainLoop:
 				var results []Value
 				var err error
 				if fn.IsFunction() {
-					results, err = vm.call(fn.AsClosure(), []Value{state, ctrl}, c)
+					results, err = vm.call(fn.AsClosure(), []Value{state, ctrl})
 				} else if fn.IsNativeFunc() {
 					if vm.hookMask&(HookMaskCall|HookMaskReturn) != 0 {
 						// The inline invocation below skips the hook machinery, so
@@ -2217,9 +2140,9 @@ mainLoop:
 
 					// Push temporary call frame for native function
 					nativeFrame := callFrame{
-						base:      nativeBase,
-						argc:      2, // iterator always called with (state, ctrl)
-						funcValue: fn,
+						base:   nativeBase,
+						argc:   2, // iterator always called with (state, ctrl)
+						native: fn.ptr.(*nativeFuncBox),
 					}
 					vm.callStack = append(vm.callStack, nativeFrame)
 
@@ -2360,7 +2283,7 @@ mainLoop:
 
 				numWanted := c - 1
 				if c == 0 {
-					numWanted = frame.numVararg
+					numWanted = len(frame.varargs)
 					vm.top = frame.base + a + numWanted
 				}
 
@@ -2370,7 +2293,7 @@ mainLoop:
 				}
 
 				for i := 0; i < numWanted; i++ {
-					if i < frame.numVararg {
+					if i < len(frame.varargs) {
 						vm.stack[frame.base+a+i] = frame.varargs[i]
 					} else {
 						vm.stack[frame.base+a+i] = Nil
@@ -2484,34 +2407,38 @@ func (vm *VM) CheckStack(n int) bool {
 // the tail of doCall (store/nil-pad results, clear the caller's dead
 // registers). The pending OP_CALL's A and C operands are re-decoded from the
 // caller's code — the caller's pc still points just past its CALL — so the
-// frame needs no extra fields. results is only read; it may alias a Go-stack
-// buffer or vm.retBuf, never the caller's registers.
+// frame needs no extra fields. results is only read; it may alias the callee's
+// own registers or vm.retBuf, never the caller's registers. (The callee's lie
+// above the caller's, so storing the results front to back is safe.)
 func (vm *VM) popInLoopFrame(results []Value) {
 	calleeIdx := len(vm.callStack) - 1
-	callee := &vm.callStack[calleeIdx]
+	callee, caller := &vm.callStack[calleeIdx], &vm.callStack[calleeIdx-1]
 	calleeEnd := callee.base + callee.closure.Proto.MaxStack
 	vm.callStack = vm.callStack[:calleeIdx]
-	caller := &vm.callStack[calleeIdx-1]
-	inst := caller.closure.Proto.Code[caller.pc-1]
-	a, c := inst.A(), inst.C()
+	proto := caller.closure.Proto
+	inst := proto.Code[caller.pc-1]
+	dst := caller.base + inst.A()
 
 	// vm.top returns to the caller's frame top, matching vm.call's
 	// `vm.top = savedTop` (doCall parks vm.top there before dispatching).
-	vm.top = caller.base + caller.closure.Proto.MaxStack
-	nWanted := c - 1
-	if c == 0 {
+	nWanted := inst.C() - 1
+	if nWanted >= 0 {
+		vm.top = caller.base + proto.MaxStack
+	} else {
 		// Variable results: vm.top marks the result count for the caller.
 		nWanted = len(results)
-		vm.top = caller.base + a + nWanted
+		vm.top = dst + nWanted
 	}
-	if needed := caller.base + a + nWanted; needed > len(vm.stack) {
+	if needed := dst + nWanted; needed > len(vm.stack) {
 		vm.ensureStack(needed)
 	}
-	for i := 0; i < nWanted; i++ {
-		if i < len(results) {
-			vm.stack[caller.base+a+i] = results[i]
-		} else {
-			vm.stack[caller.base+a+i] = Nil
+	regs := vm.stack[dst:]
+	if nWanted == 1 && len(results) > 0 {
+		regs[0] = results[0]
+	} else {
+		n := copy(regs[:nWanted], results)
+		for i := n; i < nWanted; i++ {
+			regs[i] = Nil
 		}
 	}
 	// Clear dead registers above the result area through the end of the
@@ -2519,11 +2446,9 @@ func (vm *VM) popInLoopFrame(results []Value) {
 	// path performs. This is a GC-liveness contract (weak tables / __gc),
 	// not removable overhead: Go's GC traces the whole stack slice, so stale
 	// registers would pin otherwise-dead objects.
-	if calleeEnd > len(vm.stack) {
-		calleeEnd = len(vm.stack)
-	}
-	for i := caller.base + a + nWanted; i < calleeEnd; i++ {
-		vm.stack[i] = Nil
+	end := min(calleeEnd-dst, len(regs))
+	for i := nWanted; i < end; i++ {
+		regs[i] = Value{}
 	}
 	// If a debug hook was enabled while the callee ran (it cannot have been
 	// active when the fast path was taken), reproduce rethook's "set 'oldpc'"
@@ -2580,7 +2505,7 @@ dispatch:
 		// vm.top is at frameTop, so vm.call will place the new frame right after
 		// the calling frame's full register space. Args are copied into a slice
 		// so they're safe regardless of where the new frame starts.
-		results, err = vm.call(fn.AsClosure(), args, c-1)
+		results, err = vm.call(fn.AsClosure(), args)
 	} else if fn.IsNativeFunc() {
 		// Set up for native function
 		// Push a temporary call frame so vm.Base() works correctly for native functions.
@@ -2591,10 +2516,10 @@ dispatch:
 		nativeBase := frame.base + a
 		nativeFrame := callFrame{
 			base:      nativeBase,
-			argc:      len(args),
-			funcValue: fn,
-			ftransfer: 1,         // args start at getlocal index 1 (base+1 = first arg)
-			ntransfer: len(args), // number of arguments
+			argc:      int32(len(args)),
+			native:    fn.ptr.(*nativeFuncBox),
+			ftransfer: 1,                // args start at getlocal index 1 (base+1 = first arg)
+			ntransfer: int32(len(args)), // number of arguments
 		}
 		vm.callStack = append(vm.callStack, nativeFrame)
 
