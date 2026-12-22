@@ -1546,12 +1546,13 @@ mainLoop:
 					// skip this frame, matching Lua 5.4's C-function tail call
 					// behavior where the C frame exists on the call stack.
 					//
-					// Place the native frame at vm.top (NOT frame.base) to avoid
-					// overwriting the caller's local variables. This matches Lua
-					// 5.4 which doesn't reuse the Lua frame for C tail calls,
-					// so debug.getlocal on the caller still sees correct values.
+					// Place the native frame at the call's function register,
+					// where a non-tail call puts it. That leaves the caller's
+					// locals below it intact, and it does not stack a second
+					// copy of a variable argument list on top of the one
+					// already there, so the stack limit counts it once.
 					nf := fn.AsNativeFunc()
-					nativeBase := vm.top
+					nativeBase := frame.base + a
 					vm.ensureStack(nativeBase + 1 + len(args) + 4)
 					vm.stack[nativeBase] = fn
 					for i, arg := range args {
