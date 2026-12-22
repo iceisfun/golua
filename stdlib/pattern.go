@@ -2,6 +2,7 @@ package stdlib
 
 import (
 	"fmt"
+	"strings"
 )
 
 const luaMaxCaptures = 32
@@ -38,23 +39,23 @@ type captureValue struct {
 // can decide whether to error (e.g., gsub with plain string replacement
 // that doesn't reference captures should not error).
 
-// getCaptures extracts resolved capture values from the match state.
-func (ms *matchState) getCaptures() []captureValue {
-	if ms.level == 0 {
-		return nil
+// appendCaptures appends the resolved capture values of the last match to
+// dst, growing it at most once.
+func (ms *matchState) appendCaptures(dst []captureValue) []captureValue {
+	if n := len(dst) + ms.level; n > cap(dst) {
+		dst = append(make([]captureValue, 0, n), dst...)
 	}
-	caps := make([]captureValue, ms.level)
 	for i := 0; i < ms.level; i++ {
 		c := ms.cap[i]
 		if c.slen == capPosition {
-			caps[i] = captureValue{isPos: true, pos: c.init + 1}
+			dst = append(dst, captureValue{isPos: true, pos: c.init + 1})
 		} else if c.slen == capUnfinished {
-			caps[i] = captureValue{unfinished: true}
+			dst = append(dst, captureValue{unfinished: true})
 		} else {
-			caps[i] = captureValue{str: ms.s[c.init : c.init+c.slen]}
+			dst = append(dst, captureValue{str: ms.s[c.init : c.init+c.slen]})
 		}
 	}
-	return caps
+	return dst
 }
 
 // checkCaptures panics if any capture is unfinished. Called by find/match/gmatch
@@ -67,14 +68,29 @@ func checkCaptures(caps []captureValue) {
 	}
 }
 
+// matchAt tries to match the whole pattern at exactly position pos (0-based).
+// Returns the end position, or -1 on failure. One matchState serves every
+// start position of a search.
+func (ms *matchState) matchAt(pos int) int {
+	ms.level = 0
+	ms.depth = 0
+	return ms.match(pos, 0)
+}
+
 // match tries to match pattern starting at pp against string position si.
-// Returns end position on success, -1 on failure.
+// Returns end position on success, -1 on failure. The depth count is not
+// restored when it panics: a panic abandons the whole search.
 func (ms *matchState) match(si int, pp int) int {
 	ms.depth++
-	defer func() { ms.depth-- }()
 	if ms.depth > maxMatchCalls {
 		panic("pattern too complex")
 	}
+	res := ms.doMatch(si, pp)
+	ms.depth--
+	return res
+}
+
+func (ms *matchState) doMatch(si int, pp int) int {
 	for {
 		if pp >= len(ms.p) {
 			return si
@@ -137,9 +153,6 @@ func (ms *matchState) match(si int, pp int) int {
 
 		// Default: single element possibly followed by modifier
 		elem, elemLen := getPatternElem(ms.p, pp)
-		if elem == nil {
-			return -1
-		}
 
 		modPos := pp + elemLen
 		var suffix byte
@@ -283,9 +296,6 @@ func (ms *matchState) matchFrontier(si, pp int) (int, int, bool) {
 		panic("missing '[' after '%f' in pattern")
 	}
 	set, setLen := parseCharSetAt(ms.p, pp+2)
-	if set == nil {
-		return 0, 0, false
-	}
 	var prev byte = 0
 	if si > 0 {
 		prev = ms.s[si-1]
@@ -357,15 +367,38 @@ func (ms *matchState) matchLazy(si, pp int, elem patternElem) int {
 
 // --- Public API ---
 
-// luaMatchAt tries to match pattern at exactly position pos (0-based) in s.
-// Returns (endPos, captures, true) on match, or (0, nil, false) on failure.
-func luaMatchAt(s, pattern string, pos int) (int, []captureValue, bool) {
-	ms := &matchState{s: s, p: pattern}
-	end := ms.match(pos, 0)
-	if end == -1 {
-		return 0, nil, false
+// patternFirstByte returns the byte every match of pattern must begin with,
+// if it has one. A search may skip start positions holding any other byte: the
+// match fails there before reaching the rest of the pattern, so no error in it
+// could be raised either.
+func patternFirstByte(pattern string) (byte, bool) {
+	if len(pattern) == 0 {
+		return 0, false
 	}
-	return end, ms.getCaptures(), true
+	switch pattern[0] {
+	case '(', ')', '%', '.', '[':
+		return 0, false
+	case '$':
+		if len(pattern) == 1 {
+			return 0, false
+		}
+	}
+	if len(pattern) > 1 {
+		switch pattern[1] {
+		case '*', '-', '?':
+			return 0, false
+		}
+	}
+	return pattern[0], true
+}
+
+// nextStart returns the first position >= pos where a match could begin, or
+// len(s) if there is none, given patternFirstByte's result.
+func nextStart(s string, pos int, first byte) int {
+	if i := strings.IndexByte(s[pos:], first); i >= 0 {
+		return pos + i
+	}
+	return len(s)
 }
 
 // luaMatchFrom searches for first match of pattern in s starting from init (1-based).
@@ -389,19 +422,22 @@ func luaMatchFrom(s, pattern string, init int) (int, int, []captureValue, bool) 
 		searchPat = searchPat[1:]
 	}
 
+	ms := matchState{s: s, p: searchPat}
 	start0 := init - 1
 	if anchored {
-		end, caps, ok := luaMatchAt(s, searchPat, start0)
-		if ok {
-			return start0, end, caps, true
+		if end := ms.matchAt(start0); end != -1 {
+			return start0, end, ms.appendCaptures(nil), true
 		}
 		return 0, 0, nil, false
 	}
 
+	first, hasFirst := patternFirstByte(searchPat)
 	for i := start0; i <= len(s); i++ {
-		end, caps, ok := luaMatchAt(s, searchPat, i)
-		if ok {
-			return i, end, caps, true
+		if hasFirst {
+			i = nextStart(s, i, first)
+		}
+		if end := ms.matchAt(i); end != -1 {
+			return i, end, ms.appendCaptures(nil), true
 		}
 	}
 	return 0, 0, nil, false
@@ -409,125 +445,127 @@ func luaMatchFrom(s, pattern string, init int) (int, int, []captureValue, bool) 
 
 // --- Pattern element types ---
 
-type patternElem interface {
-	matches(b byte) bool
+type elemKind uint8
+
+const (
+	elemLiteral elemKind = iota
+	elemAny
+	elemClass
+	elemSet
+)
+
+// patternElem is a single-character pattern element. It is a plain value that
+// refers into the pattern text, so decoding one allocates nothing.
+type patternElem struct {
+	kind elemKind
+	ch   byte   // literal byte, or lower-case class letter
+	neg  bool   // complemented class or set
+	set  string // body of a [...] set, without brackets and '^'
 }
 
-type anyChar struct{}
-
-func (anyChar) matches(b byte) bool { return true }
-
-type literalChar struct {
-	ch byte
-}
-
-func (l literalChar) matches(b byte) bool { return b == l.ch }
-
-type classChar struct {
-	class byte
-	neg   bool
-}
-
-func (c classChar) matches(b byte) bool {
-	matched := false
-	switch c.class {
-	case 'a':
-		matched = isLetter(b)
-	case 'd':
-		matched = isDigit(b)
-	case 's':
-		matched = isSpace(b)
-	case 'w':
-		matched = isLetter(b) || isDigit(b)
-	case 'l':
-		matched = isLower(b)
-	case 'u':
-		matched = isUpper(b)
-	case 'c':
-		matched = isControl(b)
-	case 'g':
-		matched = isGraph(b)
-	case 'p':
-		matched = isPunct(b)
-	case 'x':
-		matched = isHex(b)
-	case 'z':
-		matched = b == 0
+func (e *patternElem) matches(b byte) bool {
+	switch e.kind {
+	case elemLiteral:
+		return b == e.ch
+	case elemAny:
+		return true
+	case elemClass:
+		return matchClass(e.ch, b) != e.neg
 	default:
-		matched = b == c.class
+		return matchSet(e.set, b) != e.neg
 	}
-	if c.neg {
-		return !matched
-	}
-	return matched
 }
 
-type charSet struct {
-	elems []patternElem
-	neg   bool
+// matchClass reports whether b belongs to the class named by a lower-case
+// class letter.
+func matchClass(class, b byte) bool {
+	switch class {
+	case 'a':
+		return isLetter(b)
+	case 'd':
+		return isDigit(b)
+	case 's':
+		return isSpace(b)
+	case 'w':
+		return isLetter(b) || isDigit(b)
+	case 'l':
+		return isLower(b)
+	case 'u':
+		return isUpper(b)
+	case 'c':
+		return isControl(b)
+	case 'g':
+		return isGraph(b)
+	case 'p':
+		return isPunct(b)
+	case 'x':
+		return isHex(b)
+	case 'z':
+		return b == 0
+	}
+	return b == class
 }
 
-func (c charSet) matches(b byte) bool {
-	matched := false
-	for _, e := range c.elems {
-		if e.matches(b) {
-			matched = true
-			break
+// matchSet reports whether b belongs to the (uncomplemented) set body.
+func matchSet(set string, b byte) bool {
+	for i := 0; i < len(set); {
+		if set[i] == '%' && i+1 < len(set) {
+			switch next := set[i+1]; next {
+			case 'a', 'd', 'g', 's', 'w', 'l', 'u', 'c', 'p', 'x', 'z':
+				if matchClass(next, b) {
+					return true
+				}
+			case 'A', 'D', 'G', 'S', 'W', 'L', 'U', 'C', 'P', 'X', 'Z':
+				if !matchClass(next+32, b) {
+					return true
+				}
+			default:
+				if b == next {
+					return true
+				}
+			}
+			i += 2
+		} else if i+2 < len(set) && set[i+1] == '-' {
+			if b >= set[i] && b <= set[i+2] {
+				return true
+			}
+			i += 3
+		} else {
+			if b == set[i] {
+				return true
+			}
+			i++
 		}
 	}
-	if c.neg {
-		return !matched
-	}
-	return matched
+	return false
 }
 
-type rangeChar struct {
-	low, high byte
-}
-
-func (r rangeChar) matches(b byte) bool {
-	return b >= r.low && b <= r.high
-}
-
-// getPatternElem returns the pattern element at patPos and its length.
+// getPatternElem returns the pattern element at patPos, which must be inside
+// the pattern, and its length.
 func getPatternElem(pattern string, patPos int) (patternElem, int) {
-	if patPos >= len(pattern) {
-		return nil, 0
-	}
-
-	ch := pattern[patPos]
-
-	if ch == '%' {
+	switch ch := pattern[patPos]; ch {
+	case '%':
 		if patPos+1 >= len(pattern) {
 			panic("malformed pattern (ends with '%')")
 		}
-		next := pattern[patPos+1]
-		switch next {
+		switch next := pattern[patPos+1]; next {
 		case 'a', 'd', 'g', 's', 'w', 'l', 'u', 'c', 'p', 'x', 'z':
-			return classChar{class: next, neg: false}, 2
+			return patternElem{kind: elemClass, ch: next}, 2
 		case 'A', 'D', 'G', 'S', 'W', 'L', 'U', 'C', 'P', 'X', 'Z':
-			return classChar{class: next + 32, neg: true}, 2
+			return patternElem{kind: elemClass, ch: next + 32, neg: true}, 2
 		default:
-			return literalChar{ch: next}, 2
+			return patternElem{kind: elemLiteral, ch: next}, 2
 		}
+	case '[':
+		return parseCharSetAt(pattern, patPos)
+	case '.':
+		return patternElem{kind: elemAny}, 1
+	default:
+		return patternElem{kind: elemLiteral, ch: ch}, 1
 	}
-
-	if ch == '[' {
-		set, setLen := parseCharSetAt(pattern, patPos)
-		if set == nil {
-			return nil, 0
-		}
-		return set, setLen
-	}
-
-	if ch == '.' {
-		return anyChar{}, 1
-	}
-
-	return literalChar{ch: ch}, 1
 }
 
-func parseCharSetAt(pattern string, patPos int) (*charSet, int) {
+func parseCharSetAt(pattern string, patPos int) (patternElem, int) {
 	neg := false
 	start := patPos + 1
 	if start < len(pattern) && pattern[start] == '^' {
@@ -549,34 +587,7 @@ func parseCharSetAt(pattern string, patPos int) (*charSet, int) {
 	if end >= len(pattern) {
 		panic("malformed pattern (missing ']')")
 	}
-	elems := parseCharSetElems(pattern[start:end])
-	return &charSet{elems: elems, neg: neg}, end - patPos + 1
-}
-
-func parseCharSetElems(set string) []patternElem {
-	var elems []patternElem
-	i := 0
-	for i < len(set) {
-		if set[i] == '%' && i+1 < len(set) {
-			next := set[i+1]
-			switch next {
-			case 'a', 'd', 'g', 's', 'w', 'l', 'u', 'c', 'p', 'x', 'z':
-				elems = append(elems, classChar{class: next, neg: false})
-			case 'A', 'D', 'G', 'S', 'W', 'L', 'U', 'C', 'P', 'X', 'Z':
-				elems = append(elems, classChar{class: next + 32, neg: true})
-			default:
-				elems = append(elems, literalChar{ch: next})
-			}
-			i += 2
-		} else if i+2 < len(set) && set[i+1] == '-' {
-			elems = append(elems, rangeChar{low: set[i], high: set[i+2]})
-			i += 3
-		} else {
-			elems = append(elems, literalChar{ch: set[i]})
-			i++
-		}
-	}
-	return elems
+	return patternElem{kind: elemSet, neg: neg, set: pattern[start:end]}, end - patPos + 1
 }
 
 func isLetter(b byte) bool { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
