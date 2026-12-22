@@ -352,3 +352,15 @@ func TestProcessToBeClosed(t *testing.T) {
 		t.Errorf("took %v", d)
 	}
 }
+
+// TestExecuteWithoutContext checks that os.execute works on a VM whose context
+// is nil, which means the same as context.Background().
+func TestExecuteWithoutContext(t *testing.T) {
+	swapStdio(t, "typed\n")
+	v := newProcessVM(t, vm.NewDefaultProcessProvider())
+	v.SetContext(nil)
+	src := `return select(3, os.execute('read x; test "$x" = typed && exit 3'))`
+	if got := strings.Join(runProcessLua(t, v, src), " "); got != "3" {
+		t.Errorf("got %q, want the command to read the host's stdin and exit with 3", got)
+	}
+}
