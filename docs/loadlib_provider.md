@@ -22,7 +22,7 @@ type LuaLoadLibProvider interface {
 
 ### LoadLib
 
-Resolves `(path, init)` to a callable loader function. The `path` and `init` arguments match Lua 5.4's `package.loadlib` signature. The host decides how to interpret them — they need not refer to actual `.so`/`.dll` files.
+Resolves `(path, init)` to a callable loader function. The `path` and `init` arguments match Lua 5.5's `package.loadlib` signature. The host decides how to interpret them — they need not refer to actual `.so`/`.dll` files.
 
 - **On success**: return `(NativeFunc, "", "")`
 - **On failure**: return `(nil, errmsg, where)` where `where` is `"open"`, `"init"`, or `"absent"`

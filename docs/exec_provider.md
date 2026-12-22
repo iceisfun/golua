@@ -25,7 +25,7 @@ type LuaExecProvider interface {
 
 ### Execute
 
-Runs a shell command and returns three values matching Lua 5.4's `os.execute`:
+Runs a shell command and returns three values matching Lua 5.5's `os.execute` (which hands a script `nil` instead of `false`):
 
 - `ok` — true if the command exited with status 0
 - `exitType` — `"exit"` for normal termination, `"signal"` for signal-based exit

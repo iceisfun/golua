@@ -11,8 +11,10 @@ if err := v.SetIoProvider(vm.NewJailedIoProvider("/app/data")); err != nil {
     log.Fatal(err)
 }
 stdlib.Open(v)
+```
 
-// Full read-write access
+```go
+// Read-write access within a directory, plus stdin/stdout/stderr
 v := vm.New()
 if err := v.SetIoProvider(vm.NewFullIoProvider("/app/data")); err != nil {
     log.Fatal(err)
@@ -55,14 +57,18 @@ type LuaFile interface {
 
 ### Capabilities
 
-- `AllowRead` — enables `io.open` for reading, `io.lines`, `io.read`
-- `AllowWrite` — enables `io.open` for writing, `io.write`, `io.tmpfile`
+The capabilities decide which functions `stdlib.Open` registers:
+
+- `AllowRead` or `AllowWrite` — `io.open` and `io.lines`
+- `AllowWrite` — `io.flush`
+
+The other `io.*` functions are always registered, except that `io.popen` needs a [`LuaProcessProvider`](exec.md). Which modes and operations work is up to `Open`, `TmpFile` and the `LuaFile` implementation; the capabilities are not checked again on a call.
 
 ### LuaFile
 
-File objects support Lua 5.4 read formats (`"a"`, `"l"`, `"L"`, `"n"`), byte reads, writing, seeking (`"set"`, `"cur"`, `"end"`), flushing, and buffering modes (`"no"`, `"full"`, `"line"`).
+File objects support Lua 5.5 read formats (`"a"`, `"l"`, `"L"`, `"n"`), byte reads, writing, seeking (`"set"`, `"cur"`, `"end"`), flushing, and buffering modes (`"no"`, `"full"`, `"line"`).
 
-`IsStd` returns true for stdin/stdout/stderr handles (which cannot be closed by Lua code). `IsClosed` tracks whether `Close` has been called.
+`IsStd` returns true for stdin/stdout/stderr handles (which Lua code cannot close: `io.stdout:close()` returns `nil` and an error message). `IsClosed` tracks whether `Close` has been called.
 
 ## Default Implementations
 
@@ -78,7 +84,9 @@ Read-only filesystem access confined to a single directory:
 - Capabilities: `AllowRead=true, AllowWrite=false`
 - `Stdin`/`Stdout`/`Stderr` return nil (no stdio)
 - `TmpName`, `Remove`, `Rename`, `TmpFile` return errors
-- Path traversal outside the root is prevented
+- `seek`, `setvbuf` and `flush` on a file return errors
+- A name is resolved with its symlinks and refused if it ends up outside the root
+- An empty root admits nothing
 
 ### FullIoProvider
 
@@ -86,16 +94,24 @@ Read-only filesystem access confined to a single directory:
 provider := vm.NewFullIoProvider("/app/data")
 ```
 
-Full read-write access confined to a root directory (plus the OS temp directory):
+Full read-write access confined to a root directory:
 
 - All standard modes: `"r"`, `"w"`, `"a"`, `"rb"`, `"wb"`, `"ab"`, `"r+"`, `"w+"`, `"a+"`
 - Capabilities: `AllowRead=true, AllowWrite=true`
 - `Stdin`/`Stdout`/`Stderr` return wrapped OS file handles
-- `TmpName` creates and removes a temp file, returning the path
+- Names are resolved with their symlinks and refused if they end up outside the root. The OS temp directory is not reachable
+- An empty root means the working directory
+- `TmpName` returns an unused name in a private temp directory of the process, which every `FullIoProvider`, `JailedIoProvider` and `DirCodeProvider` of that process admits
 - `TmpFile` creates a temp file that is auto-removed on close
 - `Remove` deletes files and empty directories
 - `Rename` moves files within the jailed path
 - Buffering modes supported: unbuffered, fully buffered, line-buffered
+
+One provider can serve several VMs, on different goroutines too. They then share its standard streams.
+
+### AllowRoot
+
+Both providers have an `AllowRoot(dir)` method that adds another reachable directory. Relative names keep resolving against the original root. `AllowRoot("/")` lifts the restriction, as for a standalone interpreter. Call it before handing the provider to a running VM.
 
 ## Custom Implementation
 
@@ -120,6 +136,7 @@ func (p *EmbedIoProvider) Rename(ctx context.Context, _, _ string) error        
 ## Security
 
 - Without a provider, `io.*` does not exist
-- `JailedIoProvider` enforces read-only access and directory confinement
-- `FullIoProvider` confines writes to the root directory and OS temp directory
-- No stdio by default in library mode (the CLI provides stdio via its own environment)
+- `JailedIoProvider` offers read-only access within its root
+- `FullIoProvider` confines reads and writes to its root and the names `os.tmpname` returns
+- Confinement is best effort, not a security boundary for hostile code
+- Of the two, only `FullIoProvider` exposes the host's stdin, stdout and stderr

@@ -1,6 +1,6 @@
 # Code Provider
 
-The `LuaCodeProvider` interface controls what Lua scripts can load via `dofile()`, `loadfile()`, and `require`. Without a code provider, these functions are unavailable.
+The `LuaCodeProvider` interface controls what Lua scripts can load via `dofile()`, `loadfile()`, and `require`. Without a code provider, `dofile` and `loadfile` do not exist and `require` finds only modules in `package.loaded` and `package.preload`.
 
 ## Quick Start
 
@@ -37,7 +37,7 @@ type LuaCallerContext struct {
 
 ### LoadChunk
 
-Resolves a chunk name to source code. Returns the source bytes, a display name for error messages, and an error if the chunk cannot be found.
+Resolves a chunk name to source code or a precompiled binary chunk. Returns the bytes, a chunk name for error messages (`"@" + name` for a file, as in reference Lua), and an error if the chunk cannot be found.
 
 The `caller` argument provides the requesting script's name, VM ID, and call depth for audit logging or access control.
 
@@ -48,9 +48,11 @@ Controls which loading functions are registered when `stdlib.Open` runs:
 - `AllowDofile` — registers `dofile()`
 - `AllowLoadfile` — registers `loadfile()`
 
-`load()` is always available (loads from strings, not files).
+`load()` is always available (loads from strings and reader functions, not files).
 
-The `require` module searcher uses `LoadChunk` to find Lua modules. If no code provider is set, only `package.preload` and `package.loaded` searchers are active.
+Called without a file name, `dofile()` and `loadfile()` read the host process's stdin, as in reference Lua. That does not go through the provider.
+
+The `require` module searcher uses `LoadChunk` to find Lua modules, trying each template of `package.path` (default `?.lua;?/init.lua`). It does not depend on the two capabilities.
 
 ## Default Implementation: DirCodeProvider
 
@@ -61,7 +63,9 @@ provider := vm.NewDirCodeProvider("/app/scripts", vm.LuaLoaderCaps{
 })
 ```
 
-`DirCodeProvider` loads files from a root directory using `os.DirFS`. Paths are cleaned and confined to the root directory (plus the OS temp directory for compatibility). Path traversal outside the root is rejected.
+`DirCodeProvider` loads files from a root directory. A name, relative or absolute, is resolved with its symlinks and rejected if it ends up outside the root. The OS temp directory is not loadable; the one exception is a file at a name returned by `os.tmpname`, which lives in a private directory of this process. An empty root admits nothing.
+
+`AllowRoot(dir)` widens the provider with another directory. Relative names keep resolving against the original root. Call it before handing the provider to a running VM.
 
 ## Custom Implementation
 
@@ -87,5 +91,5 @@ func (l *InMemoryLoader) Capabilities(ctx context.Context) vm.LuaLoaderCaps {
 
 - Without a provider, `dofile` and `loadfile` do not exist
 - Capabilities independently gate each function
-- `DirCodeProvider` confines access to a single directory tree
+- `DirCodeProvider` confines access to its root and any directory added with `AllowRoot`. This is best effort, not a security boundary for hostile code
 - Custom providers can implement any access policy (allowlists, audit logging, rate limiting)

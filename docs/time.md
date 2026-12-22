@@ -63,7 +63,7 @@ if time.once() then load_resources() end
 provider := vm.NewDefaultTimeProvider()
 ```
 
-Uses `time.Now().UnixMilli()` for timestamps. Tick and once state is stored in mutex-protected maps with limits: max 10,000 distinct keys, keys truncated to 512 bytes. New keys beyond the limit are silently ignored (tick returns `false`, once returns `false`).
+Uses `time.Now().UnixMilli()` for timestamps. Tick and once state is stored in mutex-protected maps with limits: max 10,000 distinct keys, keys truncated to 512 bytes. New keys beyond the limit are silently ignored (tick returns `false`, once returns `false`). The state belongs to the provider, so VMs given the same provider share their keys.
 
 ## Security
 

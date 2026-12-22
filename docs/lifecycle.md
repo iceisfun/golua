@@ -28,6 +28,8 @@ When `v.Close(ctx)` is called, the VM iterates all registered providers and call
 
 `Close` returns the first error encountered but continues shutting down remaining providers.
 
+After the providers, `Close` runs the hooks registered with `v.OnClose(func(ctx context.Context) { ... })`. The standard library uses one to end coroutines that are still suspended, running their pending `<close>` handlers and releasing their goroutines. A handler that blocks is interrupted after a grace period. `__gc` finalizers that have not run by then are discarded, not called.
+
 ## Example
 
 ```go
@@ -46,7 +48,7 @@ func (p *DBProvider) Shutdown(ctx context.Context) error {
 
 ## Usage
 
-Always call `v.Close(ctx)` when done with a VM:
+Always call `v.Close(ctx)` when done with a VM, even if no provider needs it:
 
 ```go
 v := vm.New(vm.WithContext(ctx))

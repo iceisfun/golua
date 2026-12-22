@@ -78,6 +78,10 @@ Each capability independently gates its corresponding `os.*` function:
 | `AllowExecute` | `os.execute()` (also requires `LuaExecProvider`) |
 | `AllowExit` | `os.exit()` (also requires `LuaExitHandler`) |
 
+`os.setlocale()` is always registered. When a script queries the locale (`os.setlocale(nil)`), `SetLocale` receives the string `"\x00query"` as `locale` and returns the current one.
+
+`Getenv` also serves `LUA_PATH_5_5`/`LUA_PATH` and `LUA_CPATH_5_5`/`LUA_CPATH`, which set `package.path` and `package.cpath`.
+
 ## Default Implementations
 
 ### DefaultOsProvider
@@ -88,7 +92,7 @@ provider := vm.NewDefaultOsProvider()
 
 All capabilities enabled. Uses `time.Now()` for time functions, `os.Getenv` for environment variables, and Go's `time` package for date formatting with full strftime support.
 
-`os.clock()` returns elapsed CPU time since the provider was created. `os.setlocale` only supports the `"C"` locale (Go has no native locale support).
+`os.clock()` returns the seconds elapsed since the provider was created. This is wall-clock time, unlike the CPU time of reference Lua: it advances while the script sleeps or waits. `os.setlocale` accepts `"C"` and `"POSIX"`, and `""` takes the locale name from `LC_ALL`, `LC_<category>` or `LANG`; other names return `nil`. The name is only reported back and never changes behavior (Go has no native locale support).
 
 Date formatting supports all standard strftime specifiers: `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%A`, `%a`, `%B`, `%b`, `%c`, `%x`, `%X`, `%Z`, `%z`, and more. Use `!` prefix for UTC (e.g., `os.date("!%Y-%m-%d")`).
 

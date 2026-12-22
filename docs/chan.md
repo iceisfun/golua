@@ -24,6 +24,8 @@ v := vm.New()
 stdlib.ProvideChan(v) // sets provider and opens module
 ```
 
+`WrapChannel` reads the capabilities from the VM's provider, so set the provider first.
+
 ## Interface
 
 ```go
@@ -48,15 +50,18 @@ Channels are created by the provider and can be used from both Go and Lua:
 
 ```go
 // Go side
-ch := provider.NewChannel(0)
+ch := provider.NewChannel(ctx, 1)
 ch.Send(ctx, vm.NewString("hello"))
 val, ok, err := ch.Recv(ctx)
-ch.Close()
 
 // Non-blocking
 sent := ch.TrySend(vm.NewString("data"))
 val, ok, received := ch.TryRecv()
+
+ch.Close()
 ```
+
+`Send` returns `vm.ErrClosedChannel` if the channel is or becomes closed, `TrySend` returns `false`, and a second `Close` returns an error. None of them panics.
 
 ## Lua API
 
@@ -66,11 +71,11 @@ val, ok, received := ch.TryRecv()
 | `chan.select(ch1, ..., timeout?)` | Receive from any ready channel; returns `idx, val, ok` |
 | `ch:send(val)` | Blocking send; raises `send on closed channel` if the channel is or becomes closed |
 | `ch:recv()` | Blocking receive; returns `val, ok` |
-| `ch:close()` | Close the channel |
-| `ch:try_send(val)` | Non-blocking send; returns `bool` |
+| `ch:close()` | Close the channel; raises an error if it is already closed |
+| `ch:try_send(val)` | Non-blocking send; returns `bool` (`false` on a closed channel) |
 | `ch:try_recv()` | Non-blocking receive; returns `val, ok, received` |
 
-`chan.select` returns a 1-based index of the channel that fired, or `0` on timeout. The timeout is in seconds and must be a non-negative number; a timeout too long for a Go `time.Duration`, such as `math.huge`, waits about 292 years. Blocking operations respect context cancellation.
+`chan.select` returns a 1-based index of the channel that fired, or `0` on timeout. The timeout is in seconds and must be a non-negative number; a timeout too long for a Go `time.Duration`, such as `math.huge`, waits about 292 years. Blocking operations respect context cancellation and then raise `interrupted`.
 
 ## Default Implementation
 
@@ -87,4 +92,4 @@ All capabilities enabled. Channels use Go's native `chan` type. Each channel get
   allowed by the provider that created the channel
 - Capabilities independently gate each operation
 - Channels from different providers are rejected by `chan.select` (VM boundary safety)
-- No goroutines or shared memory are exposed to Lua
+- Values are passed as they are, not copied: a table sent to another VM is then shared by both, and tables are not safe for concurrent use. Between VMs on different goroutines, send strings, numbers and booleans, or stop using a table once it is sent
