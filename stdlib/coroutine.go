@@ -80,10 +80,6 @@ var (
 	statusValNormal    = vm.NewString(string(statusNormal))
 )
 
-// coIDKey is the cached "__coroutine_id" key Value, for the few lookups that go
-// through the LuaTable interface (which has no boxing-free GetString).
-var coIDKey = vm.NewString("__coroutine_id")
-
 // statusValue maps a coroutineStatus to its cached Value.
 func statusValue(s coroutineStatus) vm.Value {
 	switch s {
@@ -100,15 +96,13 @@ func statusValue(s coroutineStatus) vm.Value {
 
 // Coroutine represents a Lua coroutine
 type Coroutine struct {
-	id             int
+	reg            *coRegistry     // Registry of the VM family the coroutine belongs to
 	fn             vm.Value        // The function to run
 	status         coroutineStatus // lifecycle state
 	started        bool            // Whether the goroutine has been started
 	resumeChClosed bool            // Whether resumeCh has been closed by coClose
-	reapAbandoned  bool            // VM.Close marked it dead without its goroutine finishing
-	vm             *vm.VM          // Reference to the VM
-	coVM           *vm.VM          // The coroutine's own VM (set after first resume)
-	thread         vm.Value        // Thread object (table) for coroutine.running
+	abandoned      bool            // Marked dead without its goroutine finishing
+	coVM           *vm.VM          // The coroutine's own VM
 	resumeCh       chan []vm.Value // Channel to send resume args
 	yieldCh        chan []vm.Value // Channel to receive yield values
 	doneCh         chan struct{}   // Channel to signal completion
@@ -117,11 +111,38 @@ type Coroutine struct {
 	mu             sync.Mutex
 }
 
-// coRegistry is the per-VM coroutine registry, stored in VM internal state.
+// setStatus moves the coroutine to status s. Dead is final: an abandoned
+// coroutine's goroutine may still try to publish a status as it unwinds.
+func (co *Coroutine) setStatus(s coroutineStatus) {
+	co.mu.Lock()
+	if co.status != statusDead {
+		co.status = s
+	}
+	co.mu.Unlock()
+}
+
+// coRegistry is the coroutine registry of a VM family, stored in VM internal
+// state. It hands out coroutine ids and tracks the coroutines VM.Close may have
+// to reap: those whose goroutine has been started and has not finished. Nothing
+// else belongs here, because an entry keeps the coroutine and its VM alive.
+// Everybody else finds a coroutine through its thread object (coroutineOf), so
+// one that never started or has finished lives only as long as that object.
 type coRegistry struct {
-	mu         sync.Mutex
-	nextID     int
-	coroutines map[int]*Coroutine
+	mu     sync.Mutex
+	nextID int
+	live   map[*Coroutine]struct{}
+}
+
+func (reg *coRegistry) add(co *Coroutine) {
+	reg.mu.Lock()
+	reg.live[co] = struct{}{}
+	reg.mu.Unlock()
+}
+
+func (reg *coRegistry) remove(co *Coroutine) {
+	reg.mu.Lock()
+	delete(reg.live, co)
+	reg.mu.Unlock()
 }
 
 const coRegistryKey = "coroutine"
@@ -131,11 +152,89 @@ func getCoRegistry(v *vm.VM) *coRegistry {
 	if r := v.InternalState(coRegistryKey); r != nil {
 		return r.(*coRegistry)
 	}
-	reg := &coRegistry{
-		coroutines: make(map[int]*Coroutine),
-	}
+	reg := &coRegistry{live: make(map[*Coroutine]struct{})}
 	v.SetInternalState(coRegistryKey, reg)
 	return reg
+}
+
+// currentCoroutine returns the coroutine v runs, or nil for a main VM.
+func currentCoroutine(v *vm.VM) *Coroutine {
+	co, _ := v.CoroutineState().(*Coroutine)
+	return co
+}
+
+// coroutineOf returns the coroutine behind a thread object. It returns nil, to
+// be treated as dead, for one that belongs to another VM family or that existed
+// when its VM was closed (VM.Close replaces the registry).
+func coroutineOf(v *vm.VM, thread *vm.Table) *Coroutine {
+	coVM := thread.VMRef()
+	if coVM == nil {
+		return nil
+	}
+	co := currentCoroutine(coVM)
+	if co == nil || co.reg != getCoRegistry(v) {
+		return nil
+	}
+	return co
+}
+
+// newCoroutine creates a suspended coroutine running fn, and its thread object.
+func newCoroutine(v *vm.VM, fn vm.Value) (*Coroutine, vm.Value) {
+	reg := getCoRegistry(v)
+	reg.mu.Lock()
+	reg.nextID++
+	id := reg.nextID
+	reg.mu.Unlock()
+
+	co := &Coroutine{
+		reg:      reg,
+		fn:       fn,
+		status:   statusSuspended,
+		resumeCh: make(chan []vm.Value, 1),
+		yieldCh:  make(chan []vm.Value, 1),
+		doneCh:   make(chan struct{}),
+	}
+
+	// Create a table to represent the coroutine
+	coTable := vm.NewEmptyTable()
+	coTable.SetString("__coroutine_id", vm.NewInt(int64(id)))
+	coTable.SetThread(true)
+	thread := vm.NewTable(coTable)
+
+	// Create the coroutine VM eagerly so that debug.sethook/gethook can
+	// operate on it before the first resume (matching Lua 5.4 behavior).
+	co.coVM = vm.NewCoroutineVM(v, co.yieldCh, co.resumeCh, id)
+	co.coVM.SetThreadObj(thread)
+	co.coVM.SetCoroutineState(co)
+	coTable.SetVMRef(co.coVM)
+	return co, thread
+}
+
+// resumeWith hands args to the suspended coroutine and sets it running on
+// behalf of v, launching its goroutine on the first resume. It reports false if
+// the coroutine has been closed.
+//
+// Everything happens under one lock, to prevent a concurrent coClose from
+// closing resumeCh between the status transition and the send. The send is
+// non-blocking because the channel is buffered(1) and empty when the coroutine
+// is suspended.
+func (co *Coroutine) resumeWith(v *vm.VM, args []vm.Value) bool {
+	co.mu.Lock()
+	defer co.mu.Unlock()
+	if co.resumeChClosed {
+		return false
+	}
+	co.status = statusRunning
+	if !co.started {
+		co.started = true
+		co.reg.add(co)
+		go runCoroutine(co)
+	}
+	// Publish our instruction consumption before the coroutine picks up the
+	// shared budget, so the limit bounds the family and not each VM apart.
+	v.SyncInstructionBudget()
+	co.resumeCh <- args
+	return true
 }
 
 func openCoroutine(v *vm.VM) {
@@ -176,11 +275,16 @@ func openCoroutine(v *vm.VM) {
 func reapCoroutines(v *vm.VM, ctx context.Context) {
 	reg := getCoRegistry(v)
 	reg.mu.Lock()
-	pending := make([]*Coroutine, 0, len(reg.coroutines))
-	for _, co := range reg.coroutines {
+	pending := make([]*Coroutine, 0, len(reg.live))
+	for co := range reg.live {
 		pending = append(pending, co)
 	}
-	reg.coroutines = make(map[int]*Coroutine)
+	// Every coroutine that exists now is dead to scripts from here on, started
+	// or not: coroutineOf only accepts those of the current registry.
+	v.SetInternalState(coRegistryKey, &coRegistry{
+		nextID: reg.nextID,
+		live:   make(map[*Coroutine]struct{}),
+	})
 	reg.mu.Unlock()
 	if len(pending) == 0 {
 		return
@@ -295,11 +399,10 @@ func reapCoroutine(co *Coroutine, sweepDone <-chan struct{}) bool {
 
 	co.mu.Lock()
 	co.status = statusDead
-	// This is the one place statusDead is published while the goroutine may
-	// still be running (and still owns its coroutine VM). Record that, so a
-	// later coroutine.close neither waits forever on a doneCh that may never
-	// close nor touches a VM another goroutine is still using.
-	co.reapAbandoned = !finished
+	// The goroutine may still be running, and then still owns its coroutine
+	// VM. Record that, so a later coroutine.close neither waits forever on a
+	// doneCh that may never close nor touches a VM another goroutine is using.
+	co.abandoned = !finished
 	co.mu.Unlock()
 	return finished
 }
@@ -311,42 +414,8 @@ func coCreate(v *vm.VM) int {
 		callerArgError(v, 1, "coroutine.create", fmt.Sprintf("function expected, got %s", coArgType(v, 1)))
 	}
 
-	reg := getCoRegistry(v)
-	reg.mu.Lock()
-	reg.nextID++
-	id := reg.nextID
-	reg.mu.Unlock()
-
-	co := &Coroutine{
-		id:       id,
-		fn:       fn,
-		status:   statusSuspended,
-		vm:       v,
-		resumeCh: make(chan []vm.Value, 1),
-		yieldCh:  make(chan []vm.Value, 1),
-		doneCh:   make(chan struct{}),
-	}
-
-	reg.mu.Lock()
-	reg.coroutines[id] = co
-	reg.mu.Unlock()
-
-	// Create a table to represent the coroutine (with metatable for type identification)
-	coTable := vm.NewEmptyTable()
-	coTable.SetString("__coroutine_id", vm.NewInt(int64(id)))
-	coTable.SetThread(true)
-
-	threadVal := vm.NewTable(coTable)
-	co.thread = threadVal
-
-	// Create the coroutine VM eagerly so that debug.sethook/gethook can
-	// operate on it before the first resume (matching Lua 5.4 behavior).
-	coVM := vm.NewCoroutineVM(v, co.yieldCh, co.resumeCh, id)
-	coVM.SetThreadObj(threadVal)
-	co.coVM = coVM
-	coTable.SetVMRef(coVM)
-
-	v.Set(0, threadVal)
+	_, thread := newCoroutine(v, fn)
+	v.Set(0, thread)
 	return 1
 }
 
@@ -360,7 +429,7 @@ func coResume(v *vm.VM) int {
 
 	id, _ := idVal.ToInt()
 
-	// The main thread (id=0) is never in the coroutines map.
+	// The main thread (id=0) is not a coroutine.
 	// It is always "running" or "normal", never "suspended", so resume fails.
 	if int(id) == 0 {
 		v.Set(0, vm.False)
@@ -368,10 +437,7 @@ func coResume(v *vm.VM) int {
 		return 2
 	}
 
-	reg := getCoRegistry(v)
-	reg.mu.Lock()
-	co := reg.coroutines[int(id)]
-	reg.mu.Unlock()
+	co := coroutineOf(v, coTable)
 
 	if co == nil {
 		v.Set(0, vm.False)
@@ -403,54 +469,24 @@ func coResume(v *vm.VM) int {
 	}
 
 	// Set caller's status to normal while the resumed coroutine runs
-	callerID := v.CoroutineID()
-	if callerID != 0 {
-		reg.mu.Lock()
-		if caller := reg.coroutines[callerID]; caller != nil {
-			caller.mu.Lock()
-			caller.status = statusNormal
-			caller.mu.Unlock()
-		}
-		reg.mu.Unlock()
+	caller := currentCoroutine(v)
+	if caller != nil {
+		caller.setStatus(statusNormal)
 	}
 
 	// restoreCallerStatus restores the caller's coroutine status to running
 	restoreCallerStatus := func() {
-		if callerID != 0 {
-			reg.mu.Lock()
-			if caller := reg.coroutines[callerID]; caller != nil {
-				caller.mu.Lock()
-				caller.status = statusRunning
-				caller.mu.Unlock()
-			}
-			reg.mu.Unlock()
+		if caller != nil {
+			caller.setStatus(statusRunning)
 		}
 	}
 
-	// Start the goroutine and send args under the same lock to prevent
-	// a concurrent coClose from closing resumeCh between the status
-	// transition and the send. The send is non-blocking because the
-	// channel is buffered(1) and empty when the coroutine is suspended.
-	co.mu.Lock()
-	if co.resumeChClosed {
-		co.mu.Unlock()
+	if !co.resumeWith(v, args) {
 		restoreCallerStatus()
 		v.Set(0, vm.False)
 		v.Set(1, vm.NewString("cannot resume dead coroutine"))
 		return 2
 	}
-	if !co.started {
-		co.started = true
-		co.status = statusRunning
-		go runCoroutine(co)
-	} else {
-		co.status = statusRunning
-	}
-	// Publish our instruction consumption before the coroutine picks up the
-	// shared budget, so the limit bounds the family and not each VM apart.
-	v.SyncInstructionBudget()
-	co.resumeCh <- args
-	co.mu.Unlock()
 
 	// Adopt whatever the coroutine charged to the budget before the resumer's
 	// bytecode runs again. Deferred so it also covers the abandoned-coroutine
@@ -549,6 +585,8 @@ func awaitCoroutineStop(co *Coroutine) {
 // runCoroutine runs the coroutine function in a goroutine
 func runCoroutine(co *Coroutine) {
 	defer func() {
+		// There is no goroutine left to reap once this returns.
+		co.reg.remove(co)
 		// Publish this coroutine's instruction consumption into the budget
 		// shared with the resumer before doneCh is closed, so the resumer
 		// adopts it when it wakes up.
@@ -573,10 +611,6 @@ func runCoroutine(co *Coroutine) {
 		}
 		close(co.doneCh)
 	}()
-
-	co.mu.Lock()
-	co.status = statusRunning
-	co.mu.Unlock()
 
 	// Wait for first resume args
 	args, ok := <-co.resumeCh
@@ -662,16 +696,9 @@ func coYield(v *vm.VM) int {
 	}
 
 	// Mark coroutine as suspended before yielding
-	coID := v.CoroutineID()
-	reg := getCoRegistry(v)
-	if coID != 0 {
-		reg.mu.Lock()
-		if co := reg.coroutines[coID]; co != nil {
-			co.mu.Lock()
-			co.status = statusSuspended
-			co.mu.Unlock()
-		}
-		reg.mu.Unlock()
+	co := currentCoroutine(v)
+	if co != nil {
+		co.setStatus(statusSuspended)
 	}
 
 	// Hand the shared instruction budget back to the resumer along with the
@@ -701,16 +728,6 @@ func coYield(v *vm.VM) int {
 		}
 	}
 
-	if coID != 0 {
-		reg.mu.Lock()
-		if co := reg.coroutines[coID]; co != nil {
-			co.mu.Lock()
-			co.status = statusRunning
-			co.mu.Unlock()
-		}
-		reg.mu.Unlock()
-	}
-
 	// Return the resume args
 	v.EnsureStack(v.Base() + len(args))
 	for i, arg := range args {
@@ -729,7 +746,7 @@ func coStatus(v *vm.VM) int {
 
 	id, _ := idVal.ToInt()
 
-	// The main thread (id=0) is not in the coroutines map.
+	// The main thread (id=0) is not a coroutine.
 	// Its status depends on whether the caller is the main thread itself.
 	if int(id) == 0 {
 		if v.CoroutineID() == 0 {
@@ -741,10 +758,7 @@ func coStatus(v *vm.VM) int {
 		return 1
 	}
 
-	reg := getCoRegistry(v)
-	reg.mu.Lock()
-	co := reg.coroutines[int(id)]
-	reg.mu.Unlock()
+	co := coroutineOf(v, coTable)
 
 	if co == nil {
 		v.Set(0, statusValDead)
@@ -773,40 +787,7 @@ func coWrap(v *vm.VM) int {
 		callerArgError(v, 1, "coroutine.wrap", fmt.Sprintf("function expected, got %s", coArgType(v, 1)))
 	}
 
-	// Create the coroutine
-	reg := getCoRegistry(v)
-	reg.mu.Lock()
-	reg.nextID++
-	id := reg.nextID
-	reg.mu.Unlock()
-
-	// Create a thread table for this coroutine (for coroutine.running inside it)
-	coTable := vm.NewEmptyTable()
-	coTable.SetString("__coroutine_id", vm.NewInt(int64(id)))
-	coTable.SetThread(true)
-
-	threadVal := vm.NewTable(coTable)
-
-	co := &Coroutine{
-		id:       id,
-		fn:       fn,
-		status:   statusSuspended,
-		vm:       v,
-		thread:   threadVal,
-		resumeCh: make(chan []vm.Value, 1),
-		yieldCh:  make(chan []vm.Value, 1),
-		doneCh:   make(chan struct{}),
-	}
-
-	// Create the coroutine VM eagerly (matching coCreate)
-	coVM := vm.NewCoroutineVM(v, co.yieldCh, co.resumeCh, id)
-	coVM.SetThreadObj(threadVal)
-	co.coVM = coVM
-	coTable.SetVMRef(coVM)
-
-	reg.mu.Lock()
-	reg.coroutines[id] = co
-	reg.mu.Unlock()
+	co, thread := newCoroutine(v, fn)
 
 	// Return a wrapper function that resumes the coroutine on each call.
 	// Unlike coroutine.resume, errors are raised directly (not returned as false, err).
@@ -830,47 +811,20 @@ func coWrap(v *vm.VM) int {
 		}
 
 		// Set caller's status to normal while the resumed coroutine runs
-		callerID := v.CoroutineID()
-		if callerID != 0 {
-			reg.mu.Lock()
-			if caller := reg.coroutines[callerID]; caller != nil {
-				caller.mu.Lock()
-				caller.status = statusNormal
-				caller.mu.Unlock()
-			}
-			reg.mu.Unlock()
+		caller := currentCoroutine(v)
+		if caller != nil {
+			caller.setStatus(statusNormal)
 		}
 		restoreCallerStatus := func() {
-			if callerID != 0 {
-				reg.mu.Lock()
-				if caller := reg.coroutines[callerID]; caller != nil {
-					caller.mu.Lock()
-					caller.status = statusRunning
-					caller.mu.Unlock()
-				}
-				reg.mu.Unlock()
+			if caller != nil {
+				caller.setStatus(statusRunning)
 			}
 		}
 
-		// Start the goroutine and send args under the same lock.
-		co.mu.Lock()
-		if co.resumeChClosed {
-			co.mu.Unlock()
+		if !co.resumeWith(v, args) {
 			restoreCallerStatus()
 			panic("cannot resume dead coroutine")
 		}
-		if !co.started {
-			co.started = true
-			co.status = statusRunning
-			go runCoroutine(co)
-		} else {
-			co.status = statusRunning
-		}
-		// Publish our instruction consumption before the coroutine picks up
-		// the shared budget (see coResume).
-		v.SyncInstructionBudget()
-		co.resumeCh <- args
-		co.mu.Unlock()
 
 		// Adopt whatever the coroutine charged to the budget, including on the
 		// abandoned-coroutine (context cancelled) and re-raise branches.
@@ -959,7 +913,7 @@ func coWrap(v *vm.VM) int {
 			panic("execution interrupted: " + v.Context().Err().Error())
 		}
 	}, 1) // 1 upvalue: the wrapped coroutine thread
-	wrapper.SetNativeFuncUpvalue(1, vm.NewTable(coTable))
+	wrapper.SetNativeFuncUpvalue(1, thread)
 
 	v.Set(0, wrapper)
 	return 1
@@ -975,21 +929,18 @@ func coClose(v *vm.VM) int {
 
 	id, _ := idVal.ToInt()
 
-	// Cannot close the running (main) thread
-	if int(id) == v.CoroutineID() {
+	// Cannot close the running thread (the main thread or a coroutine)
+	if coTable.VMRef() == v {
 		panic("cannot close a running coroutine")
 	}
 
-	// The main thread (id=0) is never in the coroutines map.
+	// The main thread (id=0) is not a coroutine.
 	// When called from a coroutine, the main thread is in "normal" status.
 	if int(id) == 0 {
 		panic("cannot close a normal coroutine")
 	}
 
-	reg := getCoRegistry(v)
-	reg.mu.Lock()
-	co := reg.coroutines[int(id)]
-	reg.mu.Unlock()
+	co := coroutineOf(v, coTable)
 
 	if co == nil {
 		// Already dead/collected — that's fine
@@ -1010,10 +961,6 @@ func coClose(v *vm.VM) int {
 	}
 
 	if status == statusDead {
-		reg.mu.Lock()
-		delete(reg.coroutines, int(id))
-		reg.mu.Unlock()
-
 		// Observing status=dead is NOT enough to take over the coroutine's VM:
 		// runCoroutine publishes statusDead under co.mu and only afterwards
 		// finishes with the VM (its stack release and its final budget sync,
@@ -1027,17 +974,22 @@ func coClose(v *vm.VM) int {
 		// closes doneCh) without blocking again, and a closer that already
 		// drained the goroutine below closed doneCh before setting statusDead.
 		// !started means no goroutine was ever launched, so nothing will close
-		// doneCh — and equally nothing else can be touching coVM. reapAbandoned
-		// is the single case where statusDead was published without the
-		// goroutine finishing (VM.Close hit its deadline waiting for a <close>
-		// handler): that goroutine still owns coVM and may never close doneCh,
-		// so neither wait for it nor touch its VM — it runs its own pending
-		// handlers as it unwinds.
+		// doneCh — and equally nothing else can be touching coVM. abandoned is
+		// the case where statusDead was published without the goroutine
+		// finishing (VM.Close stopped waiting for it):
+		// until doneCh closes, which may be never, that goroutine still owns
+		// coVM, so neither wait for it nor touch its VM.
 		co.mu.Lock()
 		started := co.started
-		reapAbandoned := co.reapAbandoned
+		abandoned := co.abandoned
 		co.mu.Unlock()
-		if started && !reapAbandoned {
+		if abandoned {
+			select {
+			case <-co.doneCh:
+				abandoned = false
+			default:
+			}
+		} else if started {
 			<-co.doneCh
 		}
 
@@ -1047,7 +999,7 @@ func coClose(v *vm.VM) int {
 		coErr := co.err
 		co.err = nil
 		co.mu.Unlock()
-		if reapAbandoned {
+		if abandoned {
 			coVM = nil
 		}
 		if coVM != nil {
@@ -1117,20 +1069,14 @@ func coClose(v *vm.VM) int {
 		v.SyncInstructionBudget()
 	}
 
-	// Now mark as dead and remove from registry
-	co.mu.Lock()
-	co.status = statusDead
-	co.mu.Unlock()
-
-	reg.mu.Lock()
-	delete(reg.coroutines, int(id))
-	reg.mu.Unlock()
+	co.setStatus(statusDead)
 
 	// Clear the call stack so debug.getinfo(co, level) returns nil,
 	// while keeping VMRef alive so gethook/isyieldable still work.
 	co.mu.Lock()
 	coVM := co.coVM
 	coErr := co.err
+	co.err = nil // reported once: closing again succeeds
 	co.mu.Unlock()
 	if coVM != nil {
 		coVM.ClearCallStack()
@@ -1162,34 +1108,11 @@ func coIsYieldable(v *vm.VM) int {
 			callerArgError(v, 1, "coroutine.isyieldable", fmt.Sprintf("thread expected, got %s", arg.Type()))
 		}
 		tbl := arg.AsTable()
-		// Check coroutine VM ref first (set after first resume)
 		if coVM := tbl.VMRef(); coVM != nil {
 			v.Set(0, vm.NewBool(coVM.IsYieldableContext()))
 			return 1
 		}
-		// No VM ref yet — check coroutine status via ID. tbl is the LuaTable
-		// interface here (no GetString), so use the cached key Value to avoid
-		// boxing "__coroutine_id" into an interface on each call.
-		idVal := tbl.Get(coIDKey)
-		if !idVal.IsNil() {
-			id, _ := idVal.ToInt()
-			reg := getCoRegistry(v)
-			reg.mu.Lock()
-			co := reg.coroutines[int(id)]
-			reg.mu.Unlock()
-			if co != nil {
-				co.mu.Lock()
-				status := co.status
-				co.mu.Unlock()
-				// Suspended (never-resumed) coroutines are yieldable
-				v.Set(0, vm.NewBool(status == statusSuspended))
-				return 1
-			}
-			// Dead/collected coroutine
-			v.Set(0, vm.True)
-			return 1
-		}
-		// Thread table without coroutine ID — not yieldable
+		// Thread table without a VM — not yieldable
 		v.Set(0, vm.False)
 		return 1
 	}

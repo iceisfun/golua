@@ -52,6 +52,7 @@ type VM struct {
 	resumeCh    chan []Value // Channel to receive resume values (nil if not in coroutine)
 	coroutineID int          // ID of the coroutine this VM belongs to (0 if main)
 	threadObj   Value        // Thread object representing this VM (for coroutine.running)
+	coState     any          // Coroutine library's record for this VM (nil if main)
 	// > 0 means current execution is inside a non-yieldable native callback
 	// context (Lua "C-call boundary").
 	nonYieldableDepth int
@@ -923,6 +924,18 @@ func NewCoroutineVM(parent *VM, yieldCh, resumeCh chan []Value, coID int) *VM {
 		co.terminated.Store(true)
 	}
 	return co
+}
+
+// CoroutineState returns the value stored by SetCoroutineState, or nil.
+func (vm *VM) CoroutineState() any {
+	return vm.coState
+}
+
+// SetCoroutineState attaches the coroutine implementation's own record of the
+// coroutine to its VM, so that it can be found from the thread object and lives
+// exactly as long. Package stdlib uses it; set it before the coroutine starts.
+func (vm *VM) SetCoroutineState(state any) {
+	vm.coState = state
 }
 
 // SetStringMeta sets the metatable for all strings.
