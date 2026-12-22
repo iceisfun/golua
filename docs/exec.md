@@ -202,8 +202,8 @@ print(r.stdout)
 
 ### env
 
-Replaces the process's entire environment. Keys must be strings; values are
-converted to strings.
+Replaces the process's entire environment. Entries whose key is not a string are
+ignored; values are converted to strings.
 If not set, the process inherits the parent's environment.
 
 ```lua

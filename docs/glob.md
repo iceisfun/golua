@@ -37,7 +37,7 @@ The `glob` module is automatically available when `stdlib.Open` is called.
 | `glob.match_named(pattern, text)` | Returns `matched, captures_table` |
 | `glob.has_pattern(s)` | Returns true if `s` contains metacharacters |
 
-A malformed pattern raises an error (`syntax error in pattern`).
+A malformed pattern raises an error (`syntax error in pattern`) if matching gets as far as the malformed part (see [Error Handling](#error-handling)).
 
 ```lua
 glob.match("h*o", "hello")             -- true
@@ -105,6 +105,10 @@ Malformed patterns return `glob.ErrBadPattern`. Examples:
 - Unterminated character classes: `[abc`
 - Invalid ranges: `[z-a]`
 - Dangling escapes: `hello\`
+
+The pattern is checked only as far as matching reads it. A mismatch before the
+malformed part returns `false` with no error: `Match("x[abc", "y")` does, and so
+does `Match("hello\\", "hello")`.
 
 ## Limitations
 
