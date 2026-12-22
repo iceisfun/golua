@@ -39,8 +39,8 @@ These are also message-level only and not planned for change:
 - **Exact nesting count.** Reference counts parser nesting together with the C
   calls already active, so the depth at which `"C stack overflow"` appears depends
   on where `load` is called. golua counts parser nesting alone. In a `load` from a
-  script's main chunk, reference rejects 197 nested parentheses or a 197-target
-  multiple assignment; golua accepts 198 and 200 respectively.
+  script's main chunk, reference accepts at most 195 nested parentheses and a
+  196-target multiple assignment; golua accepts 198 and 200 respectively.
 
 The `compilefuzz` finder in `golua-conformance` normalizes these message tails,
 so its corpus stays focused on genuine

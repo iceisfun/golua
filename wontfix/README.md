@@ -35,7 +35,7 @@ lua5.5.0            wontfix/<issue-name>/example.lua    # reference
 |-------|------------------|
 | [`binary-integer-literals`](binary-integer-literals/) | Deliberate extension: `0b101` binary numerals are accepted; reference Lua rejects them ("malformed number"). |
 | [`signed-zero-const-fold`](signed-zero-const-fold/) | Subtracting a parenthesized integer `(0)` from `-0.0` gives `-0.0`; reference compiles it as an addition and yields `+0.0`. |
-| [`libm-last-ulp`](libm-last-ulp/) | Transcendental math (`^`, `sin`, `exp`, …) can differ in the last few ULP: Go `math` vs C `libm`. |
+| [`libm-last-ulp`](libm-last-ulp/) | Transcendental math (`^`, `sin`, `exp`, …) can differ in the last bits (more for `math.acos` near 1): Go `math` vs C `libm`. |
 | [`fmod-nan-sign`](fmod-nan-sign/) | `math.fmod`/`%` with a NaN operand from `-(0/0)` may print `-nan` vs `nan` (C-libm-dependent NaN sign). |
 | [`length-operator-border`](length-operator-border/) | `#t` on a table with an interior hole may return a different — but equally valid — *border*. |
 | [`os-time-isdst-no-dst-zone`](os-time-isdst-no-dst-zone/) | `os.time{...isdst=true}` under a no-DST zone errors instead of applying glibc's −3600 hack. |

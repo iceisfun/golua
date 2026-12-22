@@ -82,7 +82,7 @@ Some benchmarks in this suite report a sec/op that depends on *where* code lands
 in the binary, not only on what the code does. In a pad sweep (see below) of ten
 builds that differ only in the size of a function that never runs, NBody's best
 time ranged from 32.3 to 34.5 ms/op, 7% apart, while repeated runs of one build
-mostly agreed within 1%. BinaryTrees stayed within 2% (i7-14700KF, one
+mostly agreed within 1%. BinaryTrees stayed within 3% (i7-14700KF, one
 performance core, Go 1.27). A change that touches an early file in `vm/` can
 move the interpreter's hot functions without altering a single executed
 instruction.

@@ -808,9 +808,10 @@ if err := v.Close(ctx); err != nil {
 }
 ```
 
-`Close` ends the goroutines of coroutines that are still suspended, then calls
-`Shutdown` on every set provider that implements `Shutdownable`. It returns the first error encountered. Providers that do not
-implement `Shutdownable` are silently skipped.
+`Close` calls `Shutdown` on every set provider that implements `Shutdownable`,
+then ends the goroutines of coroutines that are still suspended. It returns the
+first error from a `Shutdown`. Providers that do not implement `Shutdownable` are
+silently skipped.
 
 A custom provider using both interfaces:
 

@@ -24,7 +24,7 @@ Good fits include plugin systems, user scripting, game logic, automation, and co
   - Named vararg parameters (`... name`)
   - `local<const>` and `local<close>` prefix-attribute syntax
   - `table.create(narr, nrec)` for pre-allocated tables
-  - Float-to-string shortest round-trip representation
+  - Float-to-string conversion that round-trips (`%.15g`, or `%.17g` when needed)
   - `__call` chain depth limit (15)
   - For-loop read-only control variables
   - `utf8.offset` second return value
@@ -84,7 +84,7 @@ GoLua is published as two Go module major versions, tracked on separate branches
 - `LUA_PATH_5_5` / `LUA_CPATH_5_5` env var precedence for module paths
 - Best choice for new projects that don't need to load existing 5.4 bytecode or libraries that depend on removed APIs
 
-Both versions share the same provider architecture, sandbox model, and Go interop patterns. Code using the embedding API migrates between versions with only import-path changes.
+Both versions share the same provider architecture, sandbox model, and Go interop patterns. Most code using the embedding API migrates between versions with only import-path changes; v2 has a few methods that v1 lacks (for example `vm.CompareEQ`).
 
 ## Installation
 

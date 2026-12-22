@@ -16,9 +16,9 @@ Affected operations include `^` (pow), `math.sin/cos/tan`, `math.asin/acos/atan`
 `math.exp` and `math.log`. `math.sqrt` is correctly rounded on both and always
 agrees, as do exact powers such as `2^53`.
 
-Most differences are 1 ULP, but not all: over 20000 random inputs per function,
-`^` differed by up to 12 ULP and `math.acos` by up to 138 ULP (for arguments
-close to 1).
+Many differences are 1 ULP, but not all: `^` with large exponents can differ by
+tens of ULP, and `math.acos` loses precision for arguments close to 1
+(`math.acos(1 - 1e-12)` agrees with reference Lua to only about 11 digits).
 
 ### Large-argument trig is *more* than last-ULP
 
