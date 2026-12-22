@@ -1,12 +1,17 @@
 package golua_test
 
 // Coroutines of a long-lived VM: finished and never-started ones must not
-// outlive their thread object.
+// outlive their thread object, and existing ones must run under the context and
+// limits of whoever resumes them, not those in force when they were created.
 
 import (
+	"context"
 	"runtime"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/iceisfun/golua/stdlib"
 	"github.com/iceisfun/golua/vm"
@@ -150,5 +155,214 @@ func TestDeadCoroutineStaysDead(t *testing.T) {
 		assert(coroutine.resume(outer))
 	`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCoroutineSurvivesCancelledRequestContext(t *testing.T) {
+	v, run := reuseVM(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	v.SetContext(ctx)
+	if _, err := run(`
+		gen = coroutine.wrap(function() local n = 0 while true do n = n + 1 coroutine.yield(n) end end)
+		gen()
+		fresh = coroutine.wrap(function() for i = 1, 100 do end return "ran" end)
+		closed = 0
+		local function closer()
+			local x <close> = setmetatable({}, {__close = function()
+				for i = 1, 100 do closed = closed + 1 end
+			end})
+			coroutine.yield()
+		end
+		pending = coroutine.create(closer)
+		coroutine.resume(pending)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+
+	v.SetContext(context.Background())
+	res, err := run(`return gen(), fresh(), coroutine.close(pending), closed`)
+	if err != nil {
+		t.Fatalf("coroutine from an earlier request was killed by its context: %v", err)
+	}
+	for i, want := range []string{"2", "ran", "true", "100"} {
+		if res[i].String() != want {
+			t.Errorf("result %d = %s, want %s", i+1, res[i], want)
+		}
+	}
+}
+
+func TestNewDeadlineStopsOldCoroutine(t *testing.T) {
+	v, run := reuseVM(t)
+	if _, err := run(`
+		shared = {}
+		co = coroutine.create(function()
+			-- The nested one is older than the deadline as well.
+			local inner = coroutine.wrap(function()
+				coroutine.yield()
+				local i = 0
+				while true do i = i + 1 shared[i % 100] = i end
+			end)
+			inner()
+			coroutine.yield()
+			inner()
+		end)
+		coroutine.resume(co)
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	v.SetContext(ctx)
+	start := time.Now()
+	res, _ := run(`return coroutine.resume(co)`)
+	if len(res) > 0 && res[0].AsBool() {
+		t.Fatal("endless coroutine returned")
+	}
+	if d := time.Since(start); d > 900*time.Millisecond {
+		t.Errorf("resume returned after %v: the coroutine did not see the deadline", d)
+	}
+
+	v.SetContext(context.Background())
+	// Collides with the coroutine's goroutine if that is still running.
+	if _, err := run(`
+		for i = 1, 3e5 do shared[i % 100] = i end
+		assert(coroutine.status(co) == "dead")
+	`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetLimitsReachesExistingCoroutine(t *testing.T) {
+	v, run := reuseVM(t)
+	if _, err := run(`
+		co = coroutine.wrap(function() coroutine.yield() for i = 1, 1e7 do end end)
+		co()
+		deep = coroutine.wrap(function()
+			coroutine.yield()
+			local function f(n) return n == 0 and 0 or 1 + f(n - 1) end
+			return pcall(f, 1000)
+		end)
+		deep()
+	`); err != nil {
+		t.Fatal(err)
+	}
+	v.SetLimits(vm.Limits{MaxInstructions: 1000})
+	if _, err := run(`co()`); err == nil || !strings.Contains(err.Error(), "instruction limit exceeded") {
+		t.Errorf("err = %v, want the instruction limit", err)
+	}
+
+	v.SetLimits(vm.Limits{MaxCallDepth: 100})
+	res, err := run(`return deep()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res[0].AsBool() || !strings.Contains(res[1].String(), "stack overflow") {
+		t.Errorf("deep() = %v, want a stack overflow", res)
+	}
+}
+
+// The extra call depth a message handler gets is its own: a coroutine it
+// resumes keeps the configured limit.
+func TestCoroutineResumedInMessageHandlerKeepsDepthLimit(t *testing.T) {
+	_, run := reuseVM(t)
+	if _, err := run(`
+		local function f(n) return n == 0 and 0 or 1 + f(n - 1) end
+		local co = coroutine.wrap(function() while true do coroutine.yield(f(3000)) end end)
+		assert(co() == 3000)
+		local ok, r = xpcall(error, function() return co() end, "x")
+		assert(ok == false and r == 3000, r)
+		local ok, r = xpcall(error, function()
+			return coroutine.wrap(function() return f(3000) end)()
+		end, "x")
+		assert(ok == false and r == 3000, r)
+	`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A coroutine stuck in a native call that ignores the deadline is given up for
+// dead, and unwinds without running more of its body once the call returns.
+func TestCoroutineBlockedPastGraceIsDead(t *testing.T) {
+	v, run := reuseVM(t)
+	release := make(chan struct{})
+	returned := make(chan struct{})
+	var after atomic.Int64
+	v.SetGlobal("block", vm.NewNativeFunc(func(*vm.VM) int {
+		<-release
+		close(returned)
+		return 0
+	}))
+	v.SetGlobal("after", vm.NewNativeFunc(func(*vm.VM) int { after.Add(1); return 0 }))
+	if _, err := run(`
+		co = coroutine.create(function()
+			coroutine.yield()
+			block()
+			coroutine.yield()
+			after()
+		end)
+		coroutine.resume(co)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	v.SetContext(ctx)
+	_, _ = run(`coroutine.resume(co)`)
+
+	v.SetContext(context.Background())
+	check := `
+		assert(coroutine.status(co) == "dead", coroutine.status(co))
+		assert(select(2, coroutine.resume(co)) == "cannot resume dead coroutine")
+	`
+	if _, err := run(check + `coroutine.close(co)`); err != nil {
+		t.Fatal(err)
+	}
+	base := runtime.NumGoroutine()
+	close(release)
+	<-returned
+	for i := 0; runtime.NumGoroutine() >= base && i < 100; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n >= base {
+		t.Errorf("the coroutine's goroutine did not exit (%d goroutines, was %d)", n, base)
+	}
+	if after.Load() != 0 {
+		t.Error("the coroutine went on running after it was given up")
+	}
+	if _, err := run(check + `coroutine.close(co)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// VM.Close runs the <close> handlers of suspended coroutines even if the
+// context of the last request has been cancelled.
+func TestVMCloseRunsHandlersAfterCancelledRequest(t *testing.T) {
+	v, run := reuseVM(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	v.SetContext(ctx)
+	if _, err := run(`
+		closed = 0
+		coroutine.wrap(function()
+			local x <close> = setmetatable({}, {__close = function()
+				for i = 1, 100 do closed = closed + 1 end
+			end})
+			coroutine.yield()
+		end)()
+		idle = coroutine.create(print)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := v.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.GetGlobal("closed").String(); got != "100" {
+		t.Errorf("closed = %s, want 100", got)
+	}
+	v.SetContext(context.Background())
+	if _, err := run(`assert(coroutine.status(idle) == "dead")`); err != nil {
+		t.Error(err)
 	}
 }

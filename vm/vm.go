@@ -132,6 +132,11 @@ type VM struct {
 	// error recovery triggers LUA_ERRERR.
 	inMsgHandler int
 
+	// msgHandlerDepth, when > 0, replaces the call depth limit while a message
+	// handler runs. It is kept out of limits so that a coroutine the handler
+	// creates or resumes does not inherit it.
+	msgHandlerDepth int
+
 	// Execution control
 	ctx           context.Context // nil = no cancellation checking
 	terminated    atomic.Bool     // Terminate() was called: unwind at the next interrupt poll
@@ -415,16 +420,16 @@ func (vm *VM) callMsgHandler(msgh Value, errVal Value, errorCallStack []callFram
 	truncatedStack := vm.callStack
 
 	// Save and increase max call depth for handler headroom
-	savedMaxCallDepth := vm.limits.MaxCallDepth
+	savedHandlerDepth := vm.msgHandlerDepth
 	defer func() {
 		// Deferred so that an os.exit in the handler leaves the VM as it was.
-		vm.limits.MaxCallDepth = savedMaxCallDepth
+		vm.msgHandlerDepth = savedHandlerDepth
 		vm.callStack = truncatedStack
 	}()
 	if vm.limits.MaxCallDepth >= 0 {
 		needed := vm.callDepthBase + len(errorCallStack) + 200
-		if needed > vm.limits.MaxCallDepth {
-			vm.limits.MaxCallDepth = needed
+		if needed > max(vm.limits.MaxCallDepth, vm.msgHandlerDepth) {
+			vm.msgHandlerDepth = needed
 		}
 	}
 
@@ -906,8 +911,6 @@ func NewCoroutineVM(parent *VM, yieldCh, resumeCh chan []Value, coID int) *VM {
 		processProvider: parent.processProvider,
 		loadLibProvider: parent.loadLibProvider,
 		printProvider:   parent.printProvider,
-		ctx:             parent.ctx,
-		limits:          parent.limits,
 		instrBudget:     parent.instrBudget,
 		callDepthBase:   parent.callDepthBase + len(parent.callStack),
 		closeDepth:      parent.closeDepth,
@@ -917,13 +920,29 @@ func NewCoroutineVM(parent *VM, yieldCh, resumeCh chan []Value, coID int) *VM {
 		internalState:   parent.internalState,
 		internalMu:      parent.internalMu,
 	}
-	// Termination is one-way and covers everything the terminated VM goes on to
-	// start: a coroutine created by a VM that has already been withdrawn (in a
-	// <close> handler, say) must not outlive it either.
-	if parent.terminated.Load() {
-		co.terminated.Store(true)
-	}
+	co.InheritControls(parent)
 	return co
+}
+
+// InheritControls makes a coroutine's VM run under the current context and
+// limits of from, the VM that is about to run it. NewCoroutineVM does this when
+// the coroutine is created; a coroutine implementation must repeat it whenever
+// it hands control to the coroutine, because either VM may be reused under a
+// different context or limits in between. Any context or limits set directly on
+// the coroutine's VM are replaced.
+//
+// Termination is inherited too. It is one-way and covers everything the
+// terminated VM goes on to run: a coroutine created or resumed by a VM that has
+// already been withdrawn (in a <close> handler, say) must not outlive it.
+//
+// Call it only while no goroutine is running vm, from the goroutine that owns
+// from, and with a happens-before edge to the goroutine that will run vm.
+func (vm *VM) InheritControls(from *VM) {
+	vm.ctx = from.ctx
+	vm.limits = from.limits
+	if from.terminated.Load() {
+		vm.terminated.Store(true)
+	}
 }
 
 // CoroutineState returns the value stored by SetCoroutineState, or nil.
@@ -1161,6 +1180,9 @@ func (vm *VM) GetCoroutineChannels() (yieldCh, resumeCh chan []Value) {
 // maxCallDepth returns the effective call depth limit.
 // Positive: use that value. Zero: use DefaultMaxCallDepth. Negative: unlimited.
 func (vm *VM) maxCallDepth() int {
+	if vm.msgHandlerDepth > 0 {
+		return vm.msgHandlerDepth
+	}
 	if vm.limits.MaxCallDepth > 0 {
 		return vm.limits.MaxCallDepth
 	}

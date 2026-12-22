@@ -396,7 +396,9 @@ func (vm *VM) SetGCRunning(running bool) {
 
 // Context and limits
 
-// SetContext sets the context for cooperative cancellation.
+// SetContext sets the context for cooperative cancellation. It also governs
+// existing coroutines from their next resume on: a coroutine runs under the
+// context of the VM that resumes it.
 func (vm *VM) SetContext(ctx context.Context) {
 	vm.ctx = ctx
 }
@@ -406,7 +408,8 @@ func (vm *VM) Context() context.Context {
 	return vm.ctx
 }
 
-// SetLimits sets execution limits on the VM.
+// SetLimits sets execution limits on the VM. Like the context, they also apply
+// to existing coroutines from their next resume on.
 func (vm *VM) SetLimits(limits Limits) {
 	vm.limits = limits
 }
