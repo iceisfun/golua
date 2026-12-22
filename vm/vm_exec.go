@@ -1706,8 +1706,12 @@ mainLoop:
 				} else {
 					nTailArgs = b - 1
 				}
+				var borrowed []Value // see doCall
 				if nTailArgs <= len(tailArgBuf) {
 					args = tailArgBuf[:nTailArgs]
+				} else if fn.IsNativeFunc() {
+					borrowed = vm.borrowArgs(nTailArgs)
+					args = borrowed
 				} else {
 					args = make([]Value, nTailArgs)
 				}
@@ -1909,6 +1913,9 @@ mainLoop:
 								savedArgs = args
 							}
 							vm.fireNativeReturnHook(savedArgs, results)
+						}
+						if borrowed != nil {
+							vm.returnArgs(borrowed)
 						}
 						vm.callStack = vm.callStack[:len(vm.callStack)-1]
 						vm.top = savedTop
@@ -2554,12 +2561,10 @@ mainLoop:
 						vm.ensureStack(needed)
 					}
 
-					for i := 0; i < numWanted; i++ {
-						if i < len(frame.varargs) {
-							vm.stack[frame.base+a+i] = frame.varargs[i]
-						} else {
-							vm.stack[frame.base+a+i] = Nil
-						}
+					if numWanted > 0 {
+						dst := vm.stack[frame.base+a : frame.base+a+numWanted]
+						n := copy(dst, frame.varargs)
+						clear(dst[n:])
 					}
 				}
 
@@ -2823,8 +2828,16 @@ func (vm *VM) doCall(frame *callFrame, a, b, c int) error {
 	} else {
 		nArgs = b - 1
 	}
+	// A native reads its arguments from the stack and is never handed this
+	// slice, so a long one for a native is borrowed from the VM.
+	// It is returned through its own variable: handing args back to the VM
+	// would make argBuf escape to the heap on every call.
+	var borrowed []Value
 	if nArgs <= len(argBuf) {
 		args = argBuf[:nArgs]
+	} else if fn.IsNativeFunc() {
+		borrowed = vm.borrowArgs(nArgs)
+		args = borrowed
 	} else {
 		args = make([]Value, nArgs)
 	}
@@ -2930,6 +2943,9 @@ dispatch:
 			if first := frame.base + a + nWanted; first < len(dead) {
 				clear(dead[first:])
 			}
+			if borrowed != nil {
+				vm.returnArgs(borrowed)
+			}
 			return nil
 		}
 
@@ -2950,6 +2966,9 @@ dispatch:
 		// Fire return hook for native function before popping its frame. The
 		// hook sees [args..., results...] and may change the results.
 		vm.fireNativeReturnHook(savedArgs, results)
+		if borrowed != nil {
+			vm.returnArgs(borrowed)
+		}
 		vm.top = savedTop
 
 		// Pop the native frame
@@ -3021,6 +3040,28 @@ dispatch:
 	}
 
 	return nil
+}
+
+// maxSpareArgs bounds the argument buffer a VM keeps between native calls.
+const maxSpareArgs = 1 << 16
+
+// borrowArgs returns a buffer for the n arguments of a native call. The buffer
+// is detached from the VM until returnArgs, so a nested call gets its own, and
+// one abandoned by an error is simply collected.
+func (vm *VM) borrowArgs(n int) []Value {
+	if buf := vm.spareArgs; cap(buf) >= n {
+		vm.spareArgs = nil
+		return buf[:n]
+	}
+	return make([]Value, n)
+}
+
+// returnArgs clears a borrowed buffer, so it retains nothing, and keeps it.
+func (vm *VM) returnArgs(buf []Value) {
+	if cap(buf) <= maxSpareArgs && cap(buf) > cap(vm.spareArgs) {
+		clear(buf)
+		vm.spareArgs = buf[:0]
+	}
 }
 
 // activeLocalCount returns how many local variables are live at pc, i.e. the
