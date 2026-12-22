@@ -1,17 +1,18 @@
--- Signed-zero through compile-time constant folding.
+-- Subtracting a parenthesized integer zero from negative zero.
 --
--- All operands are literal constants, so both implementations fold the
--- arithmetic at compile time. golua's folder is IEEE 754 correct: (-0.0) - 0.0
--- is -0.0. Reference Lua's constant folder produces +0.0 here.
---
--- The parentheses matter: they keep the expression a pure constant the folder
--- can see. A runtime value (e.g. local x = -0.0; x - 0) agrees on both.
+-- Reference Lua compiles "x - n" with a small integer literal n as "x + (-n)",
+-- and -0.0 + 0 is +0.0. golua does the same for a bare literal, but not for a
+-- parenthesized one: it subtracts, and (-0.0) - 0 is -0.0 in IEEE 754.
 
 print(string.format("%.17g", ((-0.0)) - (0)))
 --> golua:     -0
 --> lua5.5.0:   0
 
--- Runtime (non-folded) signed zero is identical on both:
+-- Without the parentheses, both use the addition:
+print(string.format("%.17g", (-0.0) - 0))
+--> both:      0
+
+-- Other signed zeros are identical on both:
 local z = 0.0
 print(string.format("%.17g", -z))
 --> both:      -0

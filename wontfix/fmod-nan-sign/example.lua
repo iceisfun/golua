@@ -1,7 +1,7 @@
 -- Sign of NaN from math.fmod / the % operator.
 --
--- When a finite dividend meets an explicitly negative NaN divisor, golua and
--- reference Lua can print the NaN with a different sign ("-nan" vs "nan").
+-- When an operand is a negated NaN such as -(0/0), golua and reference Lua can
+-- print the resulting NaN with a different sign ("-nan" vs "nan").
 -- The numeric result is NaN either way; only the sign bit (which has no
 -- arithmetic meaning for NaN) differs.
 

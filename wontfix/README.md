@@ -34,15 +34,15 @@ lua5.5.0            wontfix/<issue-name>/example.lua    # reference
 | Issue | One-line summary |
 |-------|------------------|
 | [`binary-integer-literals`](binary-integer-literals/) | Deliberate extension: `0b101` binary numerals are accepted; reference Lua rejects them ("malformed number"). |
-| [`signed-zero-const-fold`](signed-zero-const-fold/) | Compile-time `-0.0 - 0` keeps the IEEE sign (`-0.0`); reference's folder yields `+0.0`. |
-| [`libm-last-ulp`](libm-last-ulp/) | Transcendental math (`^`, `sin`, `exp`, …) can differ in the last ULP: Go `math` vs C `libm`. |
-| [`fmod-nan-sign`](fmod-nan-sign/) | `math.fmod`/`%` with a negative-NaN operand may print `-nan` vs `nan` (C-libm-dependent NaN sign). |
+| [`signed-zero-const-fold`](signed-zero-const-fold/) | Subtracting a parenthesized integer `(0)` from `-0.0` gives `-0.0`; reference compiles it as an addition and yields `+0.0`. |
+| [`libm-last-ulp`](libm-last-ulp/) | Transcendental math (`^`, `sin`, `exp`, …) can differ in the last few ULP: Go `math` vs C `libm`. |
+| [`fmod-nan-sign`](fmod-nan-sign/) | `math.fmod`/`%` with a NaN operand from `-(0/0)` may print `-nan` vs `nan` (C-libm-dependent NaN sign). |
 | [`length-operator-border`](length-operator-border/) | `#t` on a table with an interior hole may return a different — but equally valid — *border*. |
 | [`os-time-isdst-no-dst-zone`](os-time-isdst-no-dst-zone/) | `os.time{...isdst=true}` under a no-DST zone errors instead of applying glibc's −3600 hack. |
-| [`weak-tables-and-gc`](weak-tables-and-gc/) | Weak tables, `__gc`, and collection *timing* follow the Go GC, not Lua's incremental collector. |
+| [`weak-tables-and-gc`](weak-tables-and-gc/) | Weak tables, `__gc`, and collection *timing* follow the Go GC, not Lua's incremental collector; a weak-key entry whose value refers to its own key is never cleared. |
 | [`untrusted-binary-chunks`](untrusted-binary-chunks/) | Executing a crafted `load(…,"b")` binary chunk can hang/crash — inherently unsafe in golua *and* reference Lua (no bytecode verifier); loading is hardened to a catchable error. |
-| [`load-stack-overflow-traceback`](load-stack-overflow-traceback/) | Reference's `load()` embeds a stack traceback into the `"C stack overflow"` error message (golua returns the clean message); plus related compiler-limit near-token and C-stack-vs-fixed-limit wording divergences. |
-| [`coroutine-goroutine-leak`](coroutine-goroutine-leak/) | An *abandoned suspended* coroutine (never completed, never `coroutine.close`'d) leaks its backing goroutine — Go can't reap a parked goroutine. Completed/closed coroutines reap fully; reference collects abandoned ones. Mitigation: close or complete coroutines. |
+| [`load-stack-overflow-traceback`](load-stack-overflow-traceback/) | Reference's `load()` embeds a stack traceback into the `"C stack overflow"` error message (golua returns the clean message); plus related compiler-limit near-token and nesting-count divergences. |
+| [`coroutine-goroutine-leak`](coroutine-goroutine-leak/) | An *abandoned suspended* coroutine (never completed, never `coroutine.close`'d) keeps its backing goroutine until `VM.Close` — Go can't reap a parked goroutine. Completed/closed coroutines reap fully; reference collects abandoned ones. Mitigation: close or complete coroutines, and close VMs. |
 | [`debug-debug-console`](debug-debug-console/) | `debug.debug()`, reference's interactive stdin console, is not provided (`debug.debug` is `nil`); an embedding host can register its own. |
 
 ## Filing an issue

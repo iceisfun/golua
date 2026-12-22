@@ -3,7 +3,7 @@
 -- (never resumed to completion and never coroutine.close()'d), its goroutine
 -- cannot be reaped: Go cannot kill a blocked goroutine, and the parked goroutine
 -- is itself a GC root, so neither GC nor the Lua thread becoming unreachable
--- frees it. It leaks until the process exits.
+-- frees it. It stays until the host calls VM.Close, or the process exits.
 --
 -- Reference Lua collects an abandoned suspended coroutine like any other object.
 

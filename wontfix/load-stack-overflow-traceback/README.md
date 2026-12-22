@@ -33,26 +33,22 @@ traceback differs.
 These are also message-level only and not planned for change:
 
 - **Near-token at a limit.** At a register/return/upvalue limit, golua and
-  reference can name a slightly different `near '<token>'`/`near <eof>` (and
-  occasionally an adjacent line) in the diagnostic. Both reject at the same
-  limit; only the cited token differs.
-- **Recursive-parser C-stack vs fixed limit.** A pathological construct like a
-  ~200-target multiple assignment (`a,b,...,a200 = 1,...`) trips reference's
-  *recursive* `restassign` against the C-stack (`"C stack overflow"`), whereas
-  golua's iterative parser rejects the same program with a different fixed limit
-  (`"too many registers"`). Both reject; the limit that bites first differs.
-  This is the same goroutine/iterative-vs-C-stack family as
-  [`libm-last-ulp`](../libm-last-ulp/)'s relatives and the documented nested
-  depth divergences.
+  reference can name a slightly different `near '<token>'`/`near <eof>`, or golua
+  can leave it out (and occasionally cite an adjacent line). Both reject at the
+  same limit; only the wording differs.
+- **Exact nesting count.** Reference counts parser nesting together with the C
+  calls already active, so the depth at which `"C stack overflow"` appears depends
+  on where `load` is called. golua counts parser nesting alone. In a `load` from a
+  script's main chunk, reference rejects 197 nested parentheses or a 197-target
+  multiple assignment; golua accepts 198 and 200 respectively.
 
-The `compilefuzz` finder in `golua-conformance` normalizes these message tails
-and the C-stack-vs-register case, so its corpus stays focused on genuine
+The `compilefuzz` finder in `golua-conformance` normalizes these message tails,
+so its corpus stays focused on genuine
 accept/reject or wrong-limit divergences.
 
 ## Where this lives in the source
 
-- Parser recursion guard: golua's parser emits `"C stack overflow"` on deep
-  nesting (matching reference's limit), in the recursive-descent expression
-  parser.
+- Parser recursion guard: `incDepth` in [`parser/parser.go`](../../parser/parser.go)
+  emits `"C stack overflow"` on deep nesting.
 - The clean (no-traceback) `load` error surfaces from `stdlib`'s `load` /
   `compiler.Compile` returning the error as a value.

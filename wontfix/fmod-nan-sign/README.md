@@ -10,16 +10,17 @@ math.fmod(2, -(0/0))   -- golua: -nan   reference: nan
 ```
 
 The result is NaN in both cases — only the (semantically meaningless) sign of
-the NaN differs, and only for a finite dividend with an explicitly *negative*
-NaN divisor. For every ordinary NaN source (`0/0`, `x % 0`, `fmod(x, 0/0)`)
-golua matches the reference.
+the NaN differs, and only when an operand is a NaN with a clear sign bit, which is
+what negating `0/0` gives on x86 (`0/0` itself prints as `-nan`). golua's result
+is always `-nan`; the reference passes the operand's sign on. For every ordinary
+NaN source (`0/0`, `x % 0.0`, `fmod(x, 0/0)`) golua matches the reference.
 
 ## Why this won't change
 
 The sign of a NaN carries no value — IEEE 754 leaves it unspecified for most
 operations, and C's `fmod` propagates whatever the platform libm chooses. golua
 forces a NaN sign in a few mod/fmod paths specifically to match glibc's *usual*
-behavior, but glibc's choice for this particular `finite mod -NaN` input differs
+behavior, but glibc's result for an operand such as `-(0/0)` differs
 from the forced sign, and there is no portable rule that matches every libm.
 
 Chasing exact NaN-sign parity would mean reverse-engineering one platform's

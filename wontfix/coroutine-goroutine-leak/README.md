@@ -19,7 +19,7 @@ suspended coroutines forever; there, close or complete them explicitly.
 ```lua
 for i = 1, 1000 do
   local co = coroutine.create(function() for j = 1, 100 do coroutine.yield(j) end end)
-  coroutine.resume(co)   -- suspended, then dropped -> +1 goroutine, never reclaimed
+  coroutine.resume(co)   -- suspended, then dropped -> +1 goroutine until VM.Close
 end
 ```
 

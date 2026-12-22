@@ -5,16 +5,30 @@
 Anything that depends on **when** an unreferenced value is collected differs
 from reference Lua:
 
-- Weak tables (`__mode = "k"`/`"v"`/`"kv"`) — entries are reclaimed on the Go
-  GC's schedule, not synchronously with `collectgarbage()`.
+- Weak tables (`__mode = "k"`/`"v"`/`"kv"`) — `collectgarbage()` runs a Go GC,
+  which usually clears dead entries, but a value still held by a stale VM register
+  or stack slot survives it, so clearing is not guaranteed at any given call.
 - `__gc` finalizers — run when the Go runtime finalizes the object, in Go's
   order and timing, not Lua's.
-- `collectgarbage("count")` deltas, step/pause/incremental knobs — golua maps
-  `collectgarbage` onto Go GC *hints*; the exact numbers and stepping are not
-  reproducible.
+- `collectgarbage("count")` reports the Go heap of the whole process. The
+  step/pause/incremental knobs are accepted and remembered but do not tune Go's
+  GC.
 
-The value semantics still hold (a weak entry *will* eventually clear once
-unreachable; finalizers *do* run) — only the timing and ordering differ.
+Otherwise the value semantics hold (a weak entry clears eventually once
+unreachable; finalizers do run) — only the timing and ordering differ. There is
+one exception, **ephemerons**: in a weak-key table, an entry whose value refers to
+its own key is never cleared, because golua holds the value strongly. Reference
+Lua collects it.
+
+```lua
+local cache = setmetatable({}, {__mode = "k"})
+do local k = {}; cache[k] = {owner = k} end
+collectgarbage()
+print(next(cache))   -- golua: the entry stays   reference: nil
+```
+
+Store such a back-reference in a weak table of its own, or remove the entry
+explicitly.
 
 ## Why this won't change
 

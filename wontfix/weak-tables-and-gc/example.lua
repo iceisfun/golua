@@ -11,12 +11,19 @@
 local t = setmetatable({}, {__mode = "v"})
 t[1] = {}
 t[1] = nil                       -- drop the only strong reference
-collectgarbage()                 -- a hint at best; does not force Go's GC
+collectgarbage()                 -- runs a Go GC, which may still miss an entry
 -- Whether next(t) is nil here is timing-dependent under the Go GC and may
 -- differ from reference Lua. Do not rely on it.
 print("weak value cleared:", next(t) == nil)   -- result is not guaranteed
 
 -- collectgarbage("count") deltas and the exact step/pause behavior of the
--- incremental collector are also not reproducible (golua maps collectgarbage to
--- Go GC hints; see the notes below).
+-- incremental collector are also not reproducible.
 print(math.type(collectgarbage("count")))      --> "float" on both, value differs
+
+-- Ephemeron: a weak-key entry whose value refers to its own key.
+local cache = setmetatable({}, {__mode = "k"})
+do local k = {}; cache[k] = {owner = k} end
+collectgarbage()
+print("ephemeron cleared:", next(cache) == nil)
+--> golua:     false
+--> lua5.5.0:  true

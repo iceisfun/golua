@@ -29,10 +29,11 @@ This is explicitly implementation-defined behavior. The Lua 5.4/5.5 manual,
 > sequence, `#t` can return any of its borders.
 
 The specific border each implementation returns falls out of its internal table
-representation. golua stores the array part as a Go slice (grown via `append`)
-and binary-searches for a border, whereas reference Lua tracks an array-size
-hint and uses power-of-two growth — so they land on different borders for a
-holed table. Matching the reference exactly would require replicating its
+representation. Both use 5.5's algorithm: probe near a length hint, look at a few
+neighbours, then binary-search. golua stores the array part as a Go slice and
+recomputes the hint as half its length on every call, whereas reference Lua sizes
+the array part to a power of two and remembers the last border as the hint — so
+they can land on different borders for a holed table. Matching the reference exactly would require replicating its
 array-part sizing/`lenhint` machinery, a large and risky rework to mimic
 behavior that is, by definition, not guaranteed.
 
@@ -41,8 +42,8 @@ the length yourself.
 
 ## Where this lives in the source
 
-- [`vm/table.go`](../../vm/table.go) — `getn` / border search and
-  `hashSearchBorder` (around lines 718–800).
+- [`vm/table.go`](../../vm/table.go) — `Table.Len` (border search) and
+  `hashSearchBorder`.
 - [`vm/vm_table.go`](../../vm/vm_table.go) — `ObjLen`.
 
 ## Note (5.4 vs 5.5)

@@ -33,4 +33,5 @@ like the other golua-specific extensions (`glob`, `time`, directives).
 ## Where the behavior lives
 
 - `lexer/lexer_literal.go` — `scanBinaryNumber` (`0b`/`0B` prefix scan)
-- `lexer/lexer_test.go`, `ast/ast_test.go` — extension tests
+- `lexer/lexer_test.go`, `ast/ast_test.go`, `tests/stdlib/binary_literals.lua` —
+  extension tests
