@@ -311,10 +311,15 @@ const (
 
 // Stack sizing parameters.
 const (
-	initialStackSize  = 256 // initial slot count of a fresh VM's value stack
-	stackGrowChunk    = 256 // number of slots appended each time the stack grows
+	initialStackSize  = 64  // initial slot count of a fresh VM's value stack
+	stackGrowChunk    = 256 // most slots appended each time the stack grows
 	stackSafetyMargin = 10  // extra headroom reserved above a call's args for temporaries/metamethods
 )
+
+// initialCallDepth is the initial capacity of a fresh VM's call stack. Like
+// initialStackSize it is sized for a coroutine, which rarely nests more than a
+// few calls and may live only for one request; both grow by doubling.
+const initialCallDepth = 4
 
 // callFrame represents a function call on the call stack. One is written per
 // call, so it is kept small: whatever the closure or the prototype already says
@@ -423,7 +428,7 @@ func (f *callFrame) function() Value {
 func New(opts ...VMOption) *VM {
 	vm := &VM{
 		stack:         make([]Value, initialStackSize),
-		callStack:     make([]callFrame, 0, 32),
+		callStack:     make([]callFrame, 0, initialCallDepth),
 		globals:       NewEmptyTable(),
 		state:         &vmState{gcMode: "generational", gcRunning: true},
 		instrBudget:   &instrBudget{},
@@ -995,7 +1000,7 @@ func (vm *VM) callUnprotected(fn Value, args []Value) {
 func NewCoroutineVM(parent *VM, yieldCh, resumeCh chan []Value, coID int) *VM {
 	co := &VM{
 		stack:           make([]Value, initialStackSize),
-		callStack:       make([]callFrame, 0, 16),
+		callStack:       make([]callFrame, 0, initialCallDepth),
 		globals:         parent.globals,
 		state:           parent.state,
 		yieldCh:         yieldCh,
@@ -1267,12 +1272,8 @@ func (vm *VM) ClearCallStack() {
 // live region can be cleared. callStack/top are left as-is (frames were already
 // popped on normal return).
 func (vm *VM) ReleaseDeadStack() {
-	for i := range vm.stack {
-		vm.stack[i] = Nil
-	}
-	for i := range vm.retBuf {
-		vm.retBuf[i] = Nil
-	}
+	clear(vm.stack)
+	clear(vm.retBuf[:])
 	vm.spareArgs = nil
 	vm.top = 0
 }

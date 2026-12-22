@@ -2461,7 +2461,12 @@ func (vm *VM) ensureStack(n int) {
 			n, limit))
 	}
 	for len(vm.stack) <= n {
-		vm.stack = append(vm.stack, make([]Value, stackGrowChunk)...)
+		// Double a small stack, so that a VM that needs little stays small.
+		chunk := stackGrowChunk
+		if size := len(vm.stack); size > 0 && size < chunk {
+			chunk = size
+		}
+		vm.stack = append(vm.stack, make([]Value, chunk)...)
 	}
 }
 
