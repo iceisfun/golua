@@ -42,8 +42,8 @@ Good fits include plugin systems, user scripting, game logic, automation, and co
 - Bitwise operators (`&`, `|`, `~`, `<<`, `>>`) and `bit32` compat library
 - Integer division (`//`) and full integer/float numeric model
 - UTF-8 library (`utf8.char`, `utf8.codepoint`, `utf8.codes`, `utf8.len`, `utf8.offset`)
-- Deterministic `math.random` per VM instance (seeding one VM does not affect others)
-- Full debug library (`debug.getinfo`, `debug.traceback`, `debug.sethook`, `debug.getlocal`, `debug.setlocal`, `debug.getupvalue`, `debug.setupvalue`, `debug.upvalueid`, `debug.upvaluejoin`)
+- Per-VM `math.random` state (seeding one VM does not affect others; an unseeded VM starts from the clock, and `math.randomseed(n)` gives the same sequence as reference Lua)
+- Debug library (`debug.getinfo`, `debug.traceback`, `debug.sethook`, `debug.getlocal`, `debug.setlocal`, `debug.getupvalue`, `debug.setupvalue`, `debug.upvalueid`, `debug.upvaluejoin`, and the rest except the interactive [`debug.debug`](wontfix/debug-debug-console/))
 - Go interop (call Lua from Go, expose Go functions to Lua)
 - Sandboxed code loading via [`LuaCodeProvider`](docs/code_provider.md) (controls `dofile`, `loadfile`, and `require`)
 - Sandboxed IO via [`LuaIoProvider`](docs/io_provider.md) (includes `JailedIoProvider` for read-only, directory-confined access)
@@ -79,7 +79,7 @@ GoLua is published as two Go module major versions, tracked on separate branches
 ### v2 — Lua 5.5.0 (this branch)
 
 - Latest language features: `global` declarations, named varargs (`... name`), `local<const>`/`local<close>` prefix syntax, `table.create`, `debug.getinfo` `extraargs` field
-- Stricter compile-time checking (undeclared globals are errors unless opted out)
+- Opt-in compile-time global checking (inside the scope of a `global` declaration, undeclared names are errors; without one, globals work as in 5.4)
 - Removed deprecated math functions (`atan2`, `cosh`, `sinh`, `tanh`, `log10`, `pow`)
 - `LUA_PATH_5_5` / `LUA_CPATH_5_5` env var precedence for module paths
 - Best choice for new projects that don't need to load existing 5.4 bytecode or libraries that depend on removed APIs
@@ -110,7 +110,7 @@ go install github.com/iceisfun/golua/cmd/lua@v1
 go install github.com/iceisfun/golua/cmd/luac@v1
 ```
 
-GoLua is pure Go and does not require cgo.
+GoLua is pure Go (Go 1.24 or later) and does not require cgo.
 
 ## Quick Start
 
@@ -187,6 +187,7 @@ Source → Lexer → Parser → AST → Compiler → Proto (bytecode)
 | `stdlib`      | Registers standard library functions (`string`, `math`, `table`, etc.)      |
 | `check`       | Static diagnostics for editor integration                                   |
 | `glob`        | Go-style pattern matching (non-standard extension)                          |
+| `directives`  | Source header metadata parser (non-standard extension)                      |
 | `stdlib/http` | Optional HTTP client module (non-standard extension)                        |
 
 **Provider interfaces** (`vm` package) control host-system access:
@@ -228,6 +229,7 @@ See the `examples/` directory for complete examples:
 
 - **[code_provider](examples/code_provider/)** - sandboxed file/module loading with `LuaCodeProvider`
 - **[jailed_io](examples/jailed_io/)** - confined filesystem and OS access
+- **[debug](examples/debug/)** - capability-gated debug library with a custom `LuaDebugProvider`
 - **[table](examples/table/)** - `LuaTable` interop and deterministic iteration
 - **[chan](examples/chan/)** - Go<->Lua channels with `chan.select`
 - **[glob](examples/glob/)** - Go-style pattern matching from Go and Lua
@@ -375,7 +377,8 @@ if err := v.SetOsProvider(vm.NewDefaultOsProvider()); err != nil {
     log.Fatal(err)
 }
 
-// Command execution (os.execute)
+// Command execution (os.execute); the command shares the host's stdin,
+// stdout and stderr
 if err := v.SetExecProvider(vm.NewDefaultExecProvider()); err != nil {
     log.Fatal(err)
 }
@@ -427,7 +430,7 @@ See [docs/exec.md](docs/exec.md) for the full API reference.
 
 ### Debug Library
 
-The full Lua debug library, gated by [`LuaDebugProvider`](docs/debug_provider.md) capabilities:
+The Lua debug library, gated by [`LuaDebugProvider`](docs/debug_provider.md) capabilities:
 
 ```go
 v := vm.New()
@@ -438,7 +441,8 @@ stdlib.Open(v)
 // Lua now has: debug.getinfo, debug.traceback, debug.sethook, debug.gethook,
 // debug.getlocal, debug.setlocal, debug.getupvalue, debug.setupvalue,
 // debug.upvalueid, debug.upvaluejoin, debug.getmetatable, debug.setmetatable,
-// debug.getregistry
+// debug.getuservalue, debug.setuservalue, debug.getregistry, plus the
+// non-standard debug.where and debug.stackdepth
 ```
 
 Individual capabilities can be enabled/disabled via [`LuaDebugCaps`](docs/debug_provider.md) fields (e.g. `AllowSetHook`, `AllowSetLocal`, `AllowUpvalueJoin`).
@@ -483,7 +487,8 @@ stdlib.Open(v)
 // Or use setters
 v.SetContext(ctx)
 
-// Limit call depth, stack size, and instructions
+// Limit call depth, stack size, and instructions. Zero call depth and stack
+// values mean the defaults (10000 and 1000000), negative ones no limit.
 v.SetLimits(vm.Limits{
     MaxCallDepth:    200,     // Prevent deep recursion
     MaxStackSlots:   10000,   // Bound memory growth
@@ -491,7 +496,7 @@ v.SetLimits(vm.Limits{
     MaxMetaDepth:    500,     // Limit __index/__newindex chain depth (default: 2000)
     CompilerLimits: compiler.CompilerLimits{
         MaxVars:   200, // Max locals per function (default: 200)
-        MaxRegs:   249, // Max registers per function (default: 249, hard cap: 249)
+        MaxRegs:   255, // Max registers per function (default: 255, hard cap: 255)
         MaxUpvals: 255, // Max upvalues per function (default: 255, hard cap: 255)
     },
 })
@@ -501,11 +506,13 @@ v = vm.New(vm.WithMaxMetaDepth(500))
 v.SetMaxMetaDepth(500) // runtime setter equivalent
 ```
 
-The VM checks for cancellation at backedges (loop iterations), function calls, and tail calls. No per-instruction overhead is added unless `MaxInstructions` is set. Context and limits are inherited by coroutine VMs. Errors from limits are catchable by `pcall`.
+The VM checks for cancellation at backedges (loop iterations), function calls, and tail calls. No per-instruction overhead is added unless `MaxInstructions` is set. A coroutine runs under the context and limits of the VM that resumes it, and `MaxInstructions` is one budget shared by a VM and all its coroutines. Errors from limits and cancellation are catchable by `pcall`, but the next checkpoint raises again while the context stays cancelled or the instruction budget stays spent.
+
+These limits catch runaway scripts on a best-effort basis: a checkpoint is not every instruction, and `MaxStackSlots` does not bound the heap. They are not a security boundary against hostile code.
 
 `MaxMetaDepth` bounds the length of `__index` and `__newindex` table-to-table chains to prevent infinite loops from metatable cycles. The default is 2000, matching Lua's `MAXTAGLOOP`. A value of 0 means "use the default". Function metamethods are not affected by this limit.
 
-`CompilerLimits` enforces compile-time limits on locals, registers, and upvalues per function. These apply to `load()` and `dofile()` calls within the VM. Zero values use defaults. Limits can also be passed directly to `compiler.Compile()` via `compiler.WithLimits()`.
+`CompilerLimits` enforces compile-time limits on locals, registers, and upvalues per function. These apply to source compiled from within the VM (`load()`, `dofile()`, `loadfile()`, `require()`). Zero values use defaults. Limits can also be passed directly to `compiler.Compile()` via `compiler.WithLimits()`.
 
 ### Channels (Go↔Lua Message Passing)
 
@@ -514,7 +521,7 @@ Channels provide safe, capability-gated communication between Go and running Lua
 ```go
 // Create a provider and channel on the Go side
 provider := vm.NewDefaultChanProvider()
-events := provider.NewChannel(0) // unbuffered
+events := provider.NewChannel(ctx, 0) // unbuffered
 
 // Set up the VM
 v := vm.New()
@@ -528,7 +535,7 @@ v.SetGlobal("events", stdlib.WrapChannel(v, events))
 
 // Go goroutine sends events
 go func() {
-    events.Send(nil, vm.NewString("hello from Go"))
+    events.Send(ctx, vm.NewString("hello from Go"))
     events.Close()
 }()
 
@@ -653,7 +660,7 @@ type LuaTable interface {
 
 `LuaTable.Get()` performs **raw access** (equivalent to Lua's `rawget()`) — it does not invoke `__index` metamethods. To get Lua-style indexing that walks the `__index` chain, use `v.TableGet(tbl, key)` or `v.TableGetInt(tbl, n)` instead. Similarly, `v.SetIndexValue()` respects `__newindex`. This distinction matters when reading from class instances created via `setmetatable`. Called from host code outside any running call, these methods (and `IndexValue`, `IndexInt`, `SetIndexInt`, `TableSetInt`, `ObjLen`, `CompareEQ`, `CompareLT`) return an error a metamethod raises rather than panicking, and leave the VM usable. Inside a native function such an error may instead unwind straight to the enclosing protected call, as it does in reference Lua.
 
-The default `*Table` implementation uses an ordered keys slice for the hash part, so `next()`/`pairs()` iteration is deterministic (insertion-ordered). This avoids the non-deterministic `range map` behavior in Go. Mutation during iteration is not safe; inserting or deleting keys may skip entries or produce duplicates. Tables have no implicit thread safety -- concurrent read+write requires external synchronization.
+The default `*Table` implementation uses an ordered keys slice for the hash part, so `next()`/`pairs()` iteration is deterministic (the array part, then the other keys in insertion order). This avoids the non-deterministic `range map` behavior in Go. As in reference Lua, a traversal may assign to existing fields, including clearing them with `nil`; assigning to a field that does not exist yet during the traversal is undefined and may skip entries or produce duplicates. Tables have no implicit thread safety -- concurrent read+write requires external synchronization.
 
 ## Standard Library
 
@@ -664,22 +671,22 @@ Standard Lua modules are available by default. GoLua-specific extensions and hos
 | Module      | Requires Provider    | Description                                                                                   |
 | ----------- | -------------------- | --------------------------------------------------------------------------------------------- |
 | `string`    | No                   | Pattern matching, formatting, byte manipulation, `pack`/`unpack`, `dump`                      |
-| `math`      | No                   | Math functions with per-VM deterministic random                                               |
-| `table`     | No                   | Table manipulation (sort, concat, insert, remove, move, pack, unpack)                         |
+| `math`      | No                   | Math functions with per-VM random state                                                      |
+| `table`     | No                   | Table manipulation (create, sort, concat, insert, remove, move, pack, unpack)                 |
 | `coroutine` | No                   | Coroutine creation and control                                                                |
 | `utf8`      | No                   | UTF-8 encoding/decoding (strict mode)                                                         |
 | `bit32`     | No                   | Lua 5.2 bitwise compat library                                                                |
-| `glob`      | No                   | Case-insensitive Go-style pattern matching (`match`, `match_words`, `match_named`)            |
-| `io`        | [`LuaIoProvider`](docs/io_provider.md)      | File I/O (absent by default)                                                                  |
-| `os`        | [`LuaOsProvider`](docs/os_provider.md)      | OS core: `clock`, `time`, `date`, `difftime`, `getenv`, `setlocale` (`execute`/`exit`/`rename` also require their own providers) |
+| `glob`      | No                   | Case-insensitive Go-style pattern matching (`match`, `match_words`, `match_named`, `has_pattern`) |
+| `io`        | [`LuaIoProvider`](docs/io_provider.md)      | File I/O (absent by default; `io.popen` also requires `LuaProcessProvider`)                   |
+| `os`        | [`LuaOsProvider`](docs/os_provider.md)      | OS core: `clock`, `time`, `date`, `difftime`, `getenv`, `setlocale` (`execute` and `exit` also require their own providers; `remove`, `rename` and `tmpname` require `LuaIoProvider`) |
 | `package`   | No*                  | Module system: `require`, `package.loaded`, `package.preload`, `package.searchers`, `searchpath` |
-| `debug`     | [`LuaDebugProvider`](docs/debug_provider.md)   | Full Lua debug library: getinfo, hooks, locals, upvalues (absent by default)                  |
+| `debug`     | [`LuaDebugProvider`](docs/debug_provider.md)   | Lua debug library: getinfo, hooks, locals, upvalues (absent by default)                       |
 | `chan`      | [`LuaChanProvider`](docs/chan.md)    | Go↔Lua message passing channels (absent by default)                                           |
-| `time`      | [`LuaTimeProvider`](docs/time.md)    | Millisecond timing: now, since, periodic tick (absent by default)                             |
+| `time`      | [`LuaTimeProvider`](docs/time.md)    | Millisecond timing: now, since, periodic tick, once (absent by default)                       |
 | `exec`      | [`LuaProcessProvider`](docs/exec.md) | Process execution: run, spawn, streaming I/O, stdin, kill ([docs](docs/exec.md))              |
-| `http`      | Separate module      | HTTP client: get, post, put, patch, delete, fetch ([docs](docs/http.md))                      |
+| `http`      | Separate module      | HTTP client: get, post, put, patch, delete, head, options, fetch ([docs](docs/http.md))       |
 
-\* `package.loadlib` is nil by default; set `LuaLoadLibProvider` to provide host-defined native module loading.
+\* `package.loadlib` always fails with `"absent"` by default; set `LuaLoadLibProvider` to provide host-defined native module loading.
 
 ## Security Model
 
@@ -715,31 +722,37 @@ A fresh `vm.New()` instance has no file, network, process, or debug access unles
 - No native code loading (C Lua modules are incompatible; host can provide Go-native bindings via [`LuaLoadLibProvider`](docs/loadlib_provider.md))
 - No ambient authority
 
-The default IO provider ([`JailedIoProvider`](docs/io_provider.md)) enforces:
+[`JailedIoProvider`](docs/io_provider.md), the confined IO provider, enforces:
 
 - root confinement
 - read-only access
 - path traversal prevention
 
-### Runtime safety guarantee — and its one limit
+Capability gating limits what a script can reach. The jail and the VM limits are
+best effort: they contain mistakes and runaway scripts, and are not a security
+boundary for hostile code. Isolate code you do not trust at the process or
+container level.
 
-Beyond capability gating, GoLua guarantees that **sandboxed Lua *source* cannot
-crash or hang the host process**. This is continuously fuzzed (see
-[`golua-conformance`](https://github.com/iceisfun/golua-conformance)) and holds
-because Go failure modes that don't exist in C Lua are defended at every boundary:
+### Runtime robustness
+
+Beyond capability gating, GoLua aims to turn failures in Lua *source* into
+catchable Lua errors rather than host crashes. This is fuzzed (see
+[`golua-conformance`](https://github.com/iceisfun/golua-conformance)) and covers
+Go failure modes that don't exist in C Lua:
 
 - A Go native function that panics — including a `nil` dereference or other
   runtime panic — surfaces as a **catchable Lua error** (`pcall` returns
-  `false`), and the VM stays usable. It does **not** propagate out of `pcall`.
-  (At the top level, `vm.Run` *does* propagate a native panic — wrap host entry
-  points in `ProtectedCall` or recover if you call untrusted code outside `pcall`.)
-- Every unbounded string/table builder (`string.rep`, `..`, `string.gsub`,
-  `string.pack`, `table.concat`, `io:read(n)`) is capped (~`1<<30`) and raises a
-  *catchable* error rather than an uncatchable Go `runtime.throw` OOM.
+  `false`), and the VM stays usable. Outside `pcall`, `v.Run` and
+  `v.ProtectedCall` return it as an `error`.
+- Each single string/table builder call (`string.rep`, `..`, `string.gsub`,
+  `string.pack`, `table.concat`, `f:read(n)`) is capped (~`1<<30`) and raises a
+  *catchable* error rather than an uncatchable Go `runtime.throw` OOM. There is no
+  limit on total heap use, so a script can still exhaust memory by keeping many
+  values alive; bound the process's memory if that matters.
 - Deeply nested source and adversarial bytecode-loader inputs yield catchable
   errors, not fatal stack/OOM aborts.
 
-**The one limit:** executing an untrusted **binary chunk** is *not* safe — in
+Executing an untrusted **binary chunk** is *not* safe — in
 GoLua or in reference Lua (no Lua ships a bytecode verifier; the manual says a
 crafted chunk "can crash the interpreter"). *Loading* a malformed chunk is a
 catchable error, but a crafted-but-valid chunk can loop or misbehave. When you
@@ -766,7 +779,8 @@ correctness, Go-vs-C-library/platform quirks, or sandbox/design choices — and
 are documented once in [`wontfix/`](wontfix/) so they aren't re-reported (e.g.
 signed-zero constant folding, last-ULP transcendentals, the `#` border on holey
 tables, weak-table/GC timing). If you hit a difference, check there first; the
-remainder of GoLua is validated byte-for-byte against `lua5.5.0` / `lua5.4.8`.
+rest of GoLua is tested differentially against `lua5.5.0` (`lua5.4.8` on the
+`lua_5_4_8` branch).
 
 ## Running Tests
 
@@ -780,8 +794,10 @@ go test -v ./tests/...  # Verbose output
 
 ```
 ├── ast/           # Abstract syntax tree definitions
+├── bench/         # Benchmarks (see PERF.md)
 ├── check/         # Lua source diagnostics for editor integration
 ├── compiler/      # Bytecode compiler
+├── directives/    # Source header metadata parser, diverges from standard lua
 ├── docs/          # Additional documentation
 ├── glob/          # Go-style glob matching package, diverges from standard lua
 ├── lexer/         # Lexical analyzer
@@ -791,6 +807,7 @@ go test -v ./tests/...  # Verbose output
 ├── vm/            # Virtual machine
 ├── tests/         # Lua test files
 ├── examples/      # Usage examples
+├── wontfix/       # Known, intentional divergences from reference Lua
 └── cmd/
     ├── ast/       # AST printer/debugger CLI
     ├── lua/       # Lua interpreter CLI
@@ -809,8 +826,11 @@ go run ./cmd/lua -e "print(1 + 1)"
 # Run with a 500ms execution timeout
 go run ./cmd/lua --timeout 500 script.lua
 
-# Pass arguments to a script (available as `arg[1]`, `arg[2]`, ...)
+# Pass arguments to a script (available as `...` and `arg[1]`, `arg[2]`, ...)
 go run ./cmd/lua script.lua foo bar
+
+# Preload a module, then run a script from standard input
+go run ./cmd/lua -l mymodule - < script.lua
 
 # Run with test mode (enables debug provider, jailed IO, code provider)
 go run ./cmd/lua --test script.lua
@@ -819,16 +839,18 @@ go run ./cmd/lua --test script.lua
 go run ./cmd/luac script.lua
 ```
 
+`cmd/lua` accepts the reference interpreter's options (`-e`, `-l`, `-i`, `-v`, `-E`, `-W`, `--`, `-`) and honors `LUA_INIT`, plus `--timeout <ms>`, `--gc-step <n>` and `--test`. There is no line-by-line REPL: `-i` runs standard input as one chunk. An unknown option prints the full list.
+
 ## Limitations
 
 Current compatibility notes and intentional boundaries:
 
-- The CLI enables a practical host-facing set of providers by default: `DefaultOsProvider`, `FullIoProvider`, `DirCodeProvider`, `DefaultExecProvider`, `DefaultExitHandler`, and `DefaultDebugProvider`. `--test` switches to a more test-like environment with `JailedIoProvider`, `DirCodeProvider`, and `DefaultDebugProvider`, without enabling `os.execute` or `os.exit`.
-- No C module loading — standard C Lua modules (.so/.dll) are compiled against the PUC-Rio C API and are not compatible with GoLua's VM. `package.loadlib` is nil by default; setting a [`LuaLoadLibProvider`](docs/loadlib_provider.md) lets the host provide Go-native bindings or cgo-bridged libraries under the same API surface. `require` loads Lua modules via `LuaCodeProvider`.
+- The CLI enables a practical host-facing set of providers by default: `DefaultOsProvider`, `FullIoProvider`, `DirCodeProvider`, `DefaultExecProvider`, `DefaultProcessProvider` (`io.popen` and `exec`), `DefaultExitHandler`, and `DefaultDebugProvider`. `--test` switches to a more test-like environment with `DefaultOsProvider`, `JailedIoProvider`, `DirCodeProvider`, and `DefaultDebugProvider`, without enabling `os.execute`, `io.popen`, `exec` or `os.exit`.
+- No C module loading — standard C Lua modules (.so/.dll) are compiled against the PUC-Rio C API and are not compatible with GoLua's VM. `package.loadlib` fails with `"absent"` by default; setting a [`LuaLoadLibProvider`](docs/loadlib_provider.md) lets the host provide Go-native bindings or cgo-bridged libraries under the same API surface. `require` loads Lua modules via `LuaCodeProvider`.
 - No `io.stdin`/`io.stdout`/`io.stderr` in the library by default (the CLI at `cmd/lua` provides full stdio via its environment, but `vm.New()` does not to maintain the sandbox)
-- No `io.write` in `JailedIoProvider` (read-only by design; use `FullIoProvider` for read-write access)
+- No writing through `JailedIoProvider` (read-only by design; use `FullIoProvider` for read-write access)
 - `load(string.dump(f))` round-tripping works within GoLua. Binary chunks use the Lua 5.5 format, so GoLua loads `luac` 5.5 output and Lua 5.5 loads GoLua's. Chunks dumped by GoLua v2.0.6 or earlier still load in GoLua, but Lua 5.5 misruns them: dump them again from source.
-- `os.setlocale` only supports the `"C"` locale — Go has no native locale support. Queries return `"C"` and setting any other locale returns `nil`.
+- `os.setlocale` never changes formatting or collation — Go has no native locale support. It accepts `"C"`, `"POSIX"` and `""` (which reports the locale named by the environment); any other name returns `nil`.
 - GC behavior differs from C Lua — GoLua delegates garbage collection entirely to Go's runtime GC. `collectgarbage("collect")` triggers `runtime.GC()` but Go's GC timing is non-deterministic, so tests that depend on exact finalization order or count may not pass.
 - VM instances are isolated but not safe for concurrent mutation from multiple goroutines without external synchronization.
 
