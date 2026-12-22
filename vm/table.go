@@ -33,11 +33,19 @@ import (
 //	(2) t.deadKeys is exactly the number of entries in t.keys with no live
 //	    storage entry. It guards the tombstone-revival scans, so an undercount
 //	    lets a re-inserted key be appended a second time, breaking (1).
+//	(3) an entry for an integer key in 1..len(t.array) is never live: a key
+//	    lives in the array part or in the hash part, not in both. next()
+//	    therefore goes from the array part to the start of the hash part
+//	    without having to know how the traversal got there.
+//
+// Assigning to a field that exists must not move its key, neither from one part
+// to the other nor within t.keys, since Lua allows it during a traversal. Only
+// storing a new key may reorganize the table.
 //
 // Concretely: bump deadKeys on every live->dead transition, drop it on every
 // dead->live revival and whenever a dead key leaves t.keys, and never probe
 // liveness (getKeyValue) after the storage entry it probes has been removed.
-// checkInvariants audits both properties in tests.
+// checkInvariants audits these properties in tests.
 //
 // Two optimizations now rest on those invariants and would fail silently if
 // they were weakened, so weaken them nowhere:
@@ -65,7 +73,6 @@ type Table struct {
 	iterBound int              // upper bound on keys slice for next() iteration (0 = no limit)
 	iterIdx   int32            // t.keys index of the entry next() returned last (probe hint)
 	noPromote int32            // intHash size at which array promotion was last declined
-	iterHash  bool             // true after current next() traversal enters hash part
 	isThread  bool             // true if this table represents a coroutine thread
 	keysGrown bool             // t.keys has outgrown its first allocation, so its capacity is no hint (see mapHint)
 	metatable LuaTable         // per-table metatable for operator/event overrides
@@ -671,6 +678,23 @@ func (t *Table) ensureIntHash() map[int64]Value {
 	return t.intHash
 }
 
+// updateIntHash stores value under integer key k if the hash part holds that
+// key, and reports whether it did. An assignment to the index just past the
+// array part has to try this first: moving an existing key into the array part
+// would make a traversal parked on it, or yet to reach it, lose its place.
+// Like in reference Lua, the key stays in the hash part until a new key makes
+// the table reorganize.
+func (t *Table) updateIntHash(k int64, value Value) bool {
+	if t.intHash == nil {
+		return false
+	}
+	if _, ok := t.intHash[k]; !ok {
+		return false
+	}
+	t.intHash[k] = value
+	return true
+}
+
 // setIntHash inserts, updates, or deletes an integer hash entry while keeping
 // the ordered keys slice in sync.
 func (t *Table) setIntHash(k int64, value Value) {
@@ -1127,9 +1151,9 @@ func (t *Table) getKeyValue(k Value) (Value, bool) {
 // quadratic in len(t.keys) and must never run on a mutation path.
 var tableDebugChecks bool
 
-// checkInvariants verifies the two ordered-keys invariants documented on
-// Table: no duplicate key, and deadKeys equal to the true tombstone count.
-// Both fail silently in production (an infinite pairs() loop, or missed key
+// checkInvariants verifies the ordered-keys invariants documented on
+// Table: no duplicate key, no live hash entry for an index of the array part,
+// and deadKeys equal to the true tombstone count. All fail silently in production (an infinite pairs() loop, or missed key
 // revivals), so tests flip tableDebugChecks on and call this after mutations.
 // It is a no-op when the flag is off.
 func (t *Table) checkInvariants() error {
@@ -1145,6 +1169,11 @@ func (t *Table) checkInvariants() error {
 		}
 		if _, alive := t.getKeyValue(k); !alive {
 			dead++
+		}
+	}
+	for _, k := range t.keys {
+		if _, alive := t.getKeyValue(k); alive && k.typ == typeInt && k.ival() >= 1 && k.ival() <= int64(len(t.array)) {
+			return fmt.Errorf("key %d is live in the hash part, but the array part covers it", k.ival())
 		}
 	}
 	if dead != t.deadKeys {
@@ -1272,6 +1301,9 @@ func (t *Table) Set(key, value Value) error {
 					}
 					return nil
 				} else if idx == len(t.array)+1 && !value.IsNil() {
+					if t.updateIntHash(i, value) {
+						return nil
+					}
 					// Extend array. Cap growth to bound runaway tables that
 					// would otherwise reach Go's runtime.throw("out of memory")
 					// from runtime.growslice (uncatchable by recover/pcall).
@@ -1280,9 +1312,6 @@ func (t *Table) Set(key, value Value) error {
 					}
 					t.growArrayForAppend()
 					t.array = append(t.array, value)
-					// If this key previously existed in integer hash, clear it to
-					// avoid dual storage (array + hash) for the same numeric index.
-					t.setIntHash(i, Nil)
 					// Move any hash entries that now belong in array
 					t.rehashToArray()
 					return nil
@@ -1329,6 +1358,9 @@ func (t *Table) SetInt(i int, value Value) {
 		return
 	}
 	if i == len(t.array)+1 && !value.IsNil() {
+		if t.updateIntHash(int64(i), value) {
+			return
+		}
 		// Cap growth to bound runaway tables that would otherwise reach
 		// Go's runtime.throw("out of memory") from runtime.growslice
 		// (uncatchable by recover/pcall). SetInt has no error return so
@@ -1339,9 +1371,6 @@ func (t *Table) SetInt(i int, value Value) {
 		}
 		t.growArrayForAppend()
 		t.array = append(t.array, value)
-		// Clear stale integer-hash entry for this key to prevent duplicate
-		// traversal via pairs/next after promotion into the array part.
-		t.setIntHash(int64(i), Nil)
 		t.rehashToArray()
 		return
 	}
@@ -1648,7 +1677,6 @@ func (t *Table) Next(key Value) (Value, Value, error) {
 		// Start iteration: snapshot the hash key count so that keys added
 		// during traversal don't extend iteration indefinitely.
 		t.iterBound = len(t.keys)
-		t.iterHash = false
 		// Start iteration: find first non-nil array entry
 		if kv, vv, ok := t.nextArrayEntry(0); ok {
 			return kv, vv, nil
@@ -1671,24 +1699,13 @@ func (t *Table) Next(key Value) (Value, Value, error) {
 			if kv, vv, ok := t.nextArrayEntry(int(i)); ok {
 				return kv, vv, nil
 			}
-			// If this numeric key was being traversed through the hash part
-			// (e.g. it was promoted into array during iteration), continue from
-			// its hash position instead of restarting hash traversal.
-			if t.iterHash {
-				if kv, vv, ok := t.nextHashAfter(key); ok {
-					if kv.IsNil() {
-						t.iterHash = false
-					}
-					return kv, vv, nil
-				}
-			}
+			// The array part is done. The hash part begins at its first slot,
+			// see invariant (3).
 			if kv, vv, ok := t.firstLiveHashEntry(); ok {
-				t.iterHash = true
 				return kv, vv, nil
 			}
 			// No more entries.
 			t.iterBound = 0
-			t.iterHash = false
 			return Nil, Nil, nil
 		}
 		// The key may have been a valid array index before the array
@@ -1703,19 +1720,12 @@ func (t *Table) Next(key Value) (Value, Value, error) {
 		// and looping forever.
 		if i := key.AsInt(); i >= 1 && int(i) <= cap(t.array) {
 			if kv, vv, ok := t.nextHashAfter(key); ok {
-				if kv.IsNil() {
-					t.iterHash = false
-				} else {
-					t.iterHash = true
-				}
 				return kv, vv, nil
 			}
 			if kv, vv, ok := t.firstLiveHashEntry(); ok {
-				t.iterHash = true
 				return kv, vv, nil
 			}
 			t.iterBound = 0
-			t.iterHash = false
 			return Nil, Nil, nil
 		}
 	}
@@ -1734,12 +1744,8 @@ func (t *Table) Next(key Value) (Value, Value, error) {
 
 	// In hash part — find current key in ordered keys, return the next live one.
 	if kv, vv, ok := t.nextHashAfter(key); ok {
-		if kv.IsNil() {
-			t.iterHash = false
-		}
 		return kv, vv, nil
 	}
-	t.iterHash = false
 	return Nil, Nil, fmt.Errorf("invalid key to 'next'")
 }
 
@@ -1784,7 +1790,9 @@ func (t *Table) firstLiveHashEntry() (Value, Value, bool) {
 
 // nextHashAfter returns the next live hash entry after key k.
 // If k exists and has no following live entries, returns (Nil, Nil, true).
-// If k is not found in the current hash traversal window, returns ok=false.
+// If k is not in t.keys, returns ok=false. The key may lie outside the current
+// traversal window, for the window may be left over from another traversal; its
+// step then ends the traversal, but the key is valid.
 func (t *Table) nextHashAfter(k Value) (Value, Value, bool) {
 	bound := len(t.keys)
 	if t.iterBound > 0 && t.iterBound < bound {
@@ -1801,10 +1809,10 @@ func (t *Table) nextHashAfter(k Value) (Value, Value, bool) {
 	// reintroduces duplicate keys silently breaks this cursor as well as
 	// pairs() termination. The hint is otherwise unvalidated state (it is not
 	// invalidated by mutation), so a miss must fall through to the full scan.
-	if ci := int(t.iterIdx); ci >= 0 && ci < bound && t.keys[ci].RawEqual(k) {
+	if ci := int(t.iterIdx); ci >= 0 && ci < len(t.keys) && t.keys[ci].RawEqual(k) {
 		return t.hashEntryAfterIdx(ci, bound)
 	}
-	for i := 0; i < bound; i++ {
+	for i := range t.keys {
 		if !t.keys[i].RawEqual(k) {
 			continue
 		}
