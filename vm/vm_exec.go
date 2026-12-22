@@ -1293,12 +1293,13 @@ mainLoop:
 				if allStringOrNum {
 					var builder strings.Builder
 					builder.Grow(totalLen)
+					var num [numberBufLen]byte
 					for i := 0; i < b; i++ {
 						v := vm.stack[frame.base+a+i]
 						if v.IsString() {
 							builder.WriteString(v.AsString())
 						} else {
-							builder.WriteString(v.String())
+							builder.Write(appendNumber(num[:0], v))
 						}
 					}
 					vm.stack[frame.base+a] = NewString(builder.String())

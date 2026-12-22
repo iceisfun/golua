@@ -708,6 +708,44 @@ func (v Value) ToBool() bool {
 	return true
 }
 
+// numberBufLen holds the text of any number: an int64 needs 20 bytes and a
+// %.14g float with its sign, point and exponent 21.
+const numberBufLen = 32
+
+// appendNumber appends the text String would return for a number value.
+func appendNumber(dst []byte, v Value) []byte {
+	if v.typ == typeInt {
+		return strconv.AppendInt(dst, v.ival(), 10)
+	}
+	return appendFloat(dst, v.fval())
+}
+
+// appendFloat appends the Lua text of a float.
+func appendFloat(dst []byte, f float64) []byte {
+	if math.IsInf(f, 1) {
+		return append(dst, "inf"...)
+	}
+	if math.IsInf(f, -1) {
+		return append(dst, "-inf"...)
+	}
+	if math.IsNaN(f) {
+		if math.Signbit(f) {
+			return append(dst, "-nan"...)
+		}
+		return append(dst, "nan"...)
+	}
+	// LUAI_NUMFFORMAT is "%.14g". Append ".0" when the result looks like a plain
+	// integer (no '.' or exponent).
+	start := len(dst)
+	dst = strconv.AppendFloat(dst, f, 'g', 14, 64)
+	for _, c := range dst[start:] {
+		if c == '.' || c == 'e' || c == 'E' {
+			return dst
+		}
+	}
+	return append(dst, ".0"...)
+}
+
 // String returns a string representation of the value.
 func (v Value) String() string {
 	switch v.typ {
@@ -719,26 +757,10 @@ func (v Value) String() string {
 		}
 		return "false"
 	case typeInt:
-		return fmt.Sprintf("%d", v.ival())
+		return strconv.FormatInt(v.ival(), 10)
 	case typeFloat:
-		f := v.fval()
-		if math.IsInf(f, 1) {
-			return "inf"
-		}
-		if math.IsInf(f, -1) {
-			return "-inf"
-		}
-		if math.IsNaN(f) {
-			if math.Signbit(f) {
-				return "-nan"
-			}
-			return "nan"
-		}
-		s := fmt.Sprintf("%.14g", f)
-		if !strings.ContainsAny(s, ".eE") {
-			s += ".0"
-		}
-		return s
+		var buf [numberBufLen]byte
+		return string(appendFloat(buf[:0], v.fval()))
 	case typeString:
 		return v.asString()
 	case typeTable:
