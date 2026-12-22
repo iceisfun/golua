@@ -127,6 +127,11 @@ func tableConcat(v *vm.VM) int {
 	}
 
 	var parts []string
+	if i <= j {
+		// Size the slice once, up to a bound: j is the caller's and may lie
+		// far past the first hole, where the loop stops with an error.
+		parts = make([]string, 0, min(uint64(j)-uint64(i), 1<<12)+1)
+	}
 	var total int64 // accumulated result size (incl. separators)
 	for idx := i; idx <= j; idx++ {
 		val := tableGetIdx(v, obj, int(idx))
@@ -504,7 +509,11 @@ func tableUnpack(v *vm.VM) int {
 	// Writing results incrementally via v.Set() while calling __index
 	// metamethods between writes would clobber earlier results because
 	// metamethod frames overlap the result slots on the stack.
-	results := make([]vm.Value, 0, nResults)
+	var local [8]vm.Value
+	results := local[:0]
+	if nResults > len(local) {
+		results = make([]vm.Value, 0, nResults)
+	}
 	for idx := i; idx <= j; idx++ {
 		val := tableGetIdx(v, list, int(idx))
 		results = append(results, val)
