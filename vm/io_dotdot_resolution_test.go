@@ -154,3 +154,70 @@ func TestJailAdmitsTheRootsGivenSpelling(t *testing.T) {
 	}
 	f.Close(ctx)
 }
+
+// The host may reach its root through several links in a row, the usual
+// "current" release link being one: names spelled through any of them work for
+// every operation. What the links do not lead through stays out of reach, and
+// is refused the same way whether or not it exists.
+func TestJailAdmitsARootBehindChainedSymlinks(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(base, "srv", "releases", "42", "data")
+	mkdir(t, data)
+	mkdir(t, filepath.Join(base, "srv", "releases", "41"))
+	mkdir(t, filepath.Join(base, "opt"))
+	symlink(t, "releases/42", filepath.Join(base, "srv", "current"))
+	symlink(t, filepath.Join(base, "srv", "current"), filepath.Join(base, "opt", "link"))
+	symlink(t, "opt/../opt/link", filepath.Join(base, "app"))
+	root := filepath.Join(base, "app", "data")
+	ctx := context.Background()
+
+	extra := vm.NewFullIoProvider(t.TempDir())
+	extra.AllowRoot(root)
+	for _, p := range []*vm.FullIoProvider{vm.NewFullIoProvider(root), extra} {
+		code := vm.NewDirCodeProvider(root, vm.LuaLoaderCaps{})
+		for _, dir := range []string{
+			root,
+			filepath.Join(base, "opt", "link", "data"),
+			filepath.Join(base, "srv", "current", "data"),
+			data,
+		} {
+			name := filepath.Join(dir, "x.lua")
+			writeFile(t, filepath.Join(data, "x.lua"), "return 1")
+			f, err := p.Open(ctx, name, "r")
+			if err != nil {
+				t.Fatalf("Open(%q): %v", name, err)
+			}
+			f.Close(ctx)
+			if _, _, err := code.LoadChunk(ctx, name, nil); err != nil {
+				t.Errorf("LoadChunk(%q): %v", name, err)
+			}
+			if err := p.Rename(ctx, name, filepath.Join(dir, "y.lua")); err != nil {
+				t.Errorf("Rename(%q): %v", name, err)
+			}
+			if err := p.Remove(ctx, filepath.Join(dir, "y.lua")); err != nil {
+				t.Errorf("Remove(%q): %v", name, err)
+			}
+		}
+
+		writeFile(t, filepath.Join(data, "x.lua"), "return 1")
+		for _, name := range []string{
+			filepath.Join(base, "srv", "releases", "41") + "/../42/data/x.lua",
+			filepath.Join(base, "srv", "releases", "absent") + "/../42/data/x.lua",
+			filepath.Join(base, "srv", "current") + "/other/../data/x.lua",
+			filepath.Join(base, "opt", "absent") + "/../link/data/x.lua",
+			filepath.Join(base, "srv", "releases", "41"),
+			filepath.Join(base, "srv", "current"),
+		} {
+			f, err := p.Open(ctx, name, "r")
+			if err == nil {
+				f.Close(ctx)
+			}
+			if err == nil || !strings.Contains(err.Error(), "access denied") {
+				t.Errorf("Open(%q) = %v, want access denied", name, err)
+			}
+		}
+	}
+}
