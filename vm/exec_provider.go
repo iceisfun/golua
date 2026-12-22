@@ -25,18 +25,28 @@ type hostStdinKey struct{}
 // command's stdin to the host process's stdin. os.execute passes such a context
 // to Execute, as C system() leaves stdin inherited. A provider that wraps
 // another one can refuse the request by passing on WithoutHostStdin(ctx).
+//
+// A nil ctx, such as that of a VM without a context, is taken as
+// context.Background() by these functions and by DefaultExecProvider.
 func WithHostStdin(ctx context.Context) context.Context {
-	return context.WithValue(ctx, hostStdinKey{}, true)
+	return context.WithValue(orBackground(ctx), hostStdinKey{}, true)
 }
 
 // WithoutHostStdin returns a context that withdraws a WithHostStdin request.
 func WithoutHostStdin(ctx context.Context) context.Context {
-	return context.WithValue(ctx, hostStdinKey{}, false)
+	return context.WithValue(orBackground(ctx), hostStdinKey{}, false)
+}
+
+func orBackground(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
 }
 
 // HostStdinRequested reports whether ctx carries a WithHostStdin request.
 func HostStdinRequested(ctx context.Context) bool {
-	want, _ := ctx.Value(hostStdinKey{}).(bool)
+	want, _ := orBackground(ctx).Value(hostStdinKey{}).(bool)
 	return want
 }
 
@@ -56,7 +66,7 @@ func (p *DefaultExecProvider) Execute(ctx context.Context, command string) (bool
 		return true, "exit", 0
 	}
 
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd := exec.CommandContext(orBackground(ctx), "sh", "-c", command)
 	if HostStdinRequested(ctx) {
 		cmd.Stdin = os.Stdin
 	}
