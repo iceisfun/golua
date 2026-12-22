@@ -16,6 +16,9 @@ const closureInlineUpvalues = 4
 // but has its own upvalue bindings, allowing closures created at different
 // call sites to capture different variables.
 //
+// Create closures with NewClosure: like Table, a package-level Closure literal
+// must not reach a weak table under Go 1.24.
+//
 // Lua 5.5 Reference: §3.4.11 (function definitions), §3.5 (upvalues).
 type Closure struct {
 	Proto       *compiler.Proto // compiled bytecode and metadata
