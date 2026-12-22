@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/iceisfun/golua/vm"
@@ -351,6 +352,13 @@ func (cb *capBuilder) addString(s string) {
 	cb.pending.WriteString(s)
 }
 
+// addBytes copies a short piece, such as one formatted into a local buffer.
+func (cb *capBuilder) addBytes(p []byte) {
+	cb.reserve(len(p))
+	cb.n += len(p)
+	cb.pending.Write(p)
+}
+
 func (cb *capBuilder) addRef(s string) {
 	cb.flush()
 	cb.parts = append(cb.parts, s)
@@ -423,76 +431,94 @@ func stringGsub(v *vm.VM) int {
 	count := 0
 	changed := false // track whether any substitution modified text
 	pos := 0         // 0-based current position
+	lit := 0         // start of the subject text not yet copied to result
 	lastMatch := -1  // 0-based end of last match, -1 = none
 
+	ms := matchState{s: s, p: searchPat}
+	first, hasFirst := patternFirstByte(searchPat)
+	hasFirst = hasFirst && !anchored
+	replStr, replIsStr := "", repl.IsString()
+	replLiteral := false
+	if replIsStr {
+		replStr = repl.AsString()
+		replLiteral = strings.IndexByte(replStr, '%') < 0
+	}
+	var capBuf [4]captureValue
+
+	// flush copies the unmatched text preceding the match at pos.
+	flush := func() {
+		result.addString(s[lit:pos])
+		lit = pos
+	}
+
 	for pos <= len(s) && (maxRepl < 0 || count < maxRepl) {
-		end, caps, ok := luaMatchAt(s, searchPat, pos)
-		if ok && end != lastMatch {
+		if hasFirst {
+			pos = nextStart(s, pos, first)
+		}
+		end := ms.matchAt(pos)
+		if end != -1 && end != lastMatch {
 			// Valid match at [pos, end)
-			hasCaps := len(caps) > 0
-
-			// Build capture list (default to whole match if no explicit captures)
-			matchCaps := caps
-			if !hasCaps {
-				matchCaps = []captureValue{{str: s[pos:end]}}
-			}
-
-			// Get replacement
-			var replacement string
-			substituted := false // true if repl function/table produced a value
-			if repl.IsString() {
-				// For string replacements, unfinished captures are only
-				// an error if %N actually references them. The expansion gets
-				// only the room the result has left: a single replacement (say
-				// "%1" repeated over a huge capture) can outgrow the whole
-				// budget on its own, and appending it is far too late to notice.
-				replacement = expandReplacement(repl.AsString(), s, pos, end, matchCaps, maxStrResultSize-result.Len())
-				substituted = replacement != s[pos:end]
-			} else if repl.IsFunction() || repl.IsNativeFunc() {
-				checkCaptures(matchCaps)
-				replacement, substituted = callGsubFunc(v, repl, matchCaps, s[pos:end])
-			} else if repl.IsTable() {
-				// Table replacement keys off only the FIRST capture (Lua's
-				// push_onecapture(0)), so only that capture must be finished —
-				// unlike the function path, which materializes every capture.
-				if matchCaps[0].unfinished {
-					panic("unfinished capture")
+			if replLiteral {
+				if replStr != s[pos:end] {
+					flush()
+					result.addString(replStr)
+					changed = true
+					lit = end
 				}
-				replacement, substituted = lookupGsubTable(v, repl, matchCaps, s[pos:end])
-			}
+			} else if replIsStr {
+				// For string replacements, unfinished captures are only
+				// an error if %N actually references them.
+				caps := ms.appendCaptures(capBuf[:0])
+				flush()
+				if expandReplacement(&result, replStr, s[pos:end], caps) {
+					changed = true
+				}
+				lit = end
+			} else {
+				// Build capture list (default to whole match if no explicit captures)
+				caps := ms.appendCaptures(capBuf[:0])
+				if len(caps) == 0 {
+					caps = append(caps, captureValue{str: s[pos:end]})
+				}
 
-			if substituted {
-				changed = true
+				var replacement string
+				substituted := false // true if repl function/table produced a value
+				if repl.IsFunction() || repl.IsNativeFunc() {
+					checkCaptures(caps)
+					replacement, substituted = callGsubFunc(v, repl, caps, s[pos:end])
+				} else if repl.IsTable() {
+					// Table replacement keys off only the FIRST capture (Lua's
+					// push_onecapture(0)), so only that capture must be finished —
+					// unlike the function path, which materializes every capture.
+					if caps[0].unfinished {
+						panic("unfinished capture")
+					}
+					replacement, substituted = lookupGsubTable(v, repl, caps[0], s[pos:end])
+				}
+				if substituted {
+					flush()
+					result.addString(replacement)
+					changed = true
+					lit = end
+				}
 			}
-			result.addString(replacement)
 			count++
 			lastMatch = end
 
 			if end == pos {
-				// Empty match: copy current char and advance
-				if pos < len(s) {
-					result.addChar(s[pos])
-				}
+				// Empty match: keep the current char and advance
 				pos++
 			} else {
 				pos = end
 			}
 		} else {
-			// No match or duplicate empty match: copy char and advance
-			if pos < len(s) {
-				result.addChar(s[pos])
-			}
+			// No match or duplicate empty match: keep the char and advance
 			pos++
 		}
 
 		if anchored {
 			break
 		}
-	}
-
-	// Append remaining text
-	if pos <= len(s) {
-		result.addString(s[pos:])
 	}
 
 	// Optimization: when no substitution changed any text, return the
@@ -505,51 +531,72 @@ func stringGsub(v *vm.VM) int {
 	} else if !changed {
 		v.Set(0, vm.NewString(s))
 	} else {
+		// Append remaining text
+		if lit < len(s) {
+			result.addString(s[lit:])
+		}
 		v.Set(0, vm.NewString(result.String()))
 	}
 	v.Set(1, vm.NewInt(int64(count)))
 	return 2
 }
 
-// expandReplacement expands a replacement string with captures. budget is the
-// number of bytes the expansion may produce before it is rejected.
-func expandReplacement(repl string, s string, mStart, mEnd int, caps []captureValue, budget int) string {
-	result := capBuilder{limit: budget}
-	for i := 0; i < len(repl); i++ {
-		if repl[i] == '%' {
-			if i+1 >= len(repl) {
-				panic("invalid use of '%' in replacement string")
+// expandReplacement appends the replacement string for the match whole to
+// result, expanding captures, and reports whether the expansion differs from
+// the text it replaces. result's limit bounds the expansion as it is built: a
+// single replacement (say "%1" repeated over a huge capture) can outgrow the
+// whole budget on its own.
+func expandReplacement(result *capBuilder, repl, whole string, caps []captureValue) bool {
+	differs := false
+	off := 0 // length of the expansion so far
+	add := func(piece string) {
+		result.addString(piece)
+		differs = differs || !strings.HasPrefix(whole[off:], piece)
+		if !differs {
+			off += len(piece)
+		}
+	}
+	for i := 0; i < len(repl); {
+		if repl[i] != '%' {
+			n := strings.IndexByte(repl[i:], '%')
+			if n < 0 {
+				n = len(repl) - i
 			}
-			next := repl[i+1]
-			if next >= '0' && next <= '9' {
-				idx := int(next - '0')
-				if idx == 0 {
-					result.addString(s[mStart:mEnd])
-				} else if idx <= len(caps) {
-					c := caps[idx-1]
-					if c.unfinished {
-						panic("unfinished capture")
-					}
-					if c.isPos {
-						result.addString(fmt.Sprintf("%d", c.pos))
-					} else {
-						result.addString(c.str)
-					}
-				} else {
-					panic(fmt.Sprintf("invalid capture index %%%c", next))
-				}
-				i++
-				continue
-			} else if next == '%' {
-				result.addChar('%')
-				i++
-				continue
-			}
+			add(repl[i : i+n])
+			i += n
+			continue
+		}
+		if i+1 >= len(repl) {
 			panic("invalid use of '%' in replacement string")
 		}
-		result.addChar(repl[i])
+		next := repl[i+1]
+		switch {
+		case next >= '0' && next <= '9':
+			idx := int(next - '0')
+			// Without explicit captures, %1 is the whole match.
+			if idx == 0 || (idx == 1 && len(caps) == 0) {
+				add(whole)
+			} else if idx <= len(caps) {
+				c := caps[idx-1]
+				if c.unfinished {
+					panic("unfinished capture")
+				}
+				if c.isPos {
+					add(strconv.Itoa(c.pos))
+				} else {
+					add(c.str)
+				}
+			} else {
+				panic(fmt.Sprintf("invalid capture index %%%c", next))
+			}
+		case next == '%':
+			add("%")
+		default:
+			panic("invalid use of '%' in replacement string")
+		}
+		i += 2
 	}
-	return result.String()
+	return differs || off != len(whole)
 }
 
 // callGsubFunc calls a function for gsub replacement.
@@ -588,9 +635,8 @@ func callGsubFunc(v *vm.VM, fn vm.Value, captures []captureValue, wholeMatch str
 
 // lookupGsubTable looks up a gsub replacement from a table.
 // Returns the replacement string and whether a substitution occurred.
-func lookupGsubTable(v *vm.VM, repl vm.Value, captures []captureValue, wholeMatch string) (string, bool) {
+func lookupGsubTable(v *vm.VM, repl vm.Value, c captureValue, wholeMatch string) (string, bool) {
 	var key vm.Value
-	c := captures[0]
 	if c.isPos {
 		key = vm.NewInt(int64(c.pos))
 	} else {
@@ -672,10 +718,15 @@ func stringGmatch(v *vm.VM) int {
 	// (subject, pattern, state — visible via debug.getupvalue).
 	st := &gmatchState{pos: init - 1, lastMatch: -1}
 
+	first, hasFirst := patternFirstByte(pattern)
 	iter := vm.NewNativeFuncWithNups(func(v *vm.VM) int {
+		ms := matchState{s: s, p: pattern}
 		for st.pos <= len(s) {
-			end, caps, ok := luaMatchAt(s, pattern, st.pos)
-			if ok && end != st.lastMatch {
+			if hasFirst {
+				st.pos = nextStart(s, st.pos, first)
+			}
+			end := ms.matchAt(st.pos)
+			if end != -1 && end != st.lastMatch {
 				// Valid match
 				matchStart := st.pos
 				st.lastMatch = end
@@ -688,7 +739,8 @@ func stringGmatch(v *vm.VM) int {
 				}
 
 				// Return captures or whole match
-				if len(caps) > 0 {
+				var capBuf [4]captureValue
+				if caps := ms.appendCaptures(capBuf[:0]); len(caps) > 0 {
 					checkCaptures(caps)
 					for i, c := range caps {
 						if c.isPos {
