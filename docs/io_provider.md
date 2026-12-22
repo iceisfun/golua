@@ -2,6 +2,8 @@
 
 The `LuaIoProvider` interface controls all `io.*` file operations, `os.remove`, `os.rename`, and `os.tmpname`. Without an IO provider, the `io` table is absent.
 
+`io.popen` also needs a `LuaProcessProvider` (see [exec.md](exec.md)); without one it is `nil`.
+
 ## Quick Start
 
 ```go
@@ -55,8 +57,10 @@ type LuaFile interface {
 
 ### Capabilities
 
-- `AllowRead` — enables `io.open` for reading, `io.lines`, `io.read`
-- `AllowWrite` — enables `io.open` for writing, `io.write`, `io.tmpfile`
+- `io.open` and `io.lines` are registered if `AllowRead` or `AllowWrite` is set
+- `io.flush` is registered if `AllowWrite` is set
+
+The other functions are always registered. The capabilities do not check the mode of an `Open` call: a read-only provider must refuse write modes itself, as `JailedIoProvider` does.
 
 ### LuaFile
 
@@ -78,7 +82,8 @@ Read-only filesystem access confined to a single directory:
 - Capabilities: `AllowRead=true, AllowWrite=false`
 - `Stdin`/`Stdout`/`Stderr` return nil (no stdio)
 - `TmpName`, `Remove`, `Rename`, `TmpFile` return errors
-- Path traversal outside the root is prevented
+- Files support reading only; `seek`, `setvbuf` and `flush` return errors
+- A name, relative or absolute, must resolve inside the root with symlinks followed; anything else is refused with "access denied"
 
 ### FullIoProvider
 
@@ -86,16 +91,18 @@ Read-only filesystem access confined to a single directory:
 provider := vm.NewFullIoProvider("/app/data")
 ```
 
-Full read-write access confined to a root directory (plus the OS temp directory):
+Full read-write access confined to a root directory. Names are resolved as in `JailedIoProvider`. The OS temp directory is not reachable; `os.tmpname` names live in a private directory of the process, which is:
 
 - All standard modes: `"r"`, `"w"`, `"a"`, `"rb"`, `"wb"`, `"ab"`, `"r+"`, `"w+"`, `"a+"`
 - Capabilities: `AllowRead=true, AllowWrite=true`
 - `Stdin`/`Stdout`/`Stderr` return wrapped OS file handles
-- `TmpName` creates and removes a temp file, returning the path
+- `TmpName` creates and removes a temp file in that private directory, returning the path
 - `TmpFile` creates a temp file that is auto-removed on close
 - `Remove` deletes files and empty directories
 - `Rename` moves files within the jailed path
 - Buffering modes supported: unbuffered, fully buffered, line-buffered
+
+Both providers have `AllowRoot(dir)`, which admits another directory. Call it before handing the provider to a VM; `AllowRoot("/")` lifts the confinement. An empty root admits nothing.
 
 ## Custom Implementation
 
@@ -121,5 +128,6 @@ func (p *EmbedIoProvider) Rename(ctx context.Context, _, _ string) error        
 
 - Without a provider, `io.*` does not exist
 - `JailedIoProvider` enforces read-only access and directory confinement
-- `FullIoProvider` confines writes to the root directory and OS temp directory
+- `FullIoProvider` confines reads and writes to the root directory and the private directory of `os.tmpname`
+- The confinement is best effort. It is not a security boundary for hostile code
 - No stdio by default in library mode (the CLI provides stdio via its own environment)

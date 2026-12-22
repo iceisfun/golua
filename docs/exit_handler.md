@@ -25,7 +25,7 @@ type LuaExitHandler interface {
 
 ### Exit
 
-Called when Lua executes `os.exit(code, close)`. The `close` parameter indicates whether Lua requested to-be-closed variable finalization before exiting.
+Called when Lua executes `os.exit(code, close)`. The `close` parameter is the second argument of `os.exit`. When it is true, `os.exit` has already closed the pending to-be-closed variables before it calls the handler.
 
 The handler decides what "exit" means for the host — it could stop the VM, terminate the process, or take any other action.
 
@@ -35,7 +35,7 @@ The handler decides what "exit" means for the host — it could stop the VM, ter
 handler := vm.NewDefaultExitHandler()
 ```
 
-Panics with `*vm.LuaExitError`, a sentinel error that propagates through `ProtectedCall` and is **not** caught by `pcall`/`xpcall`. This stops VM execution and lets the Go host recover the exit code.
+Panics with `*vm.LuaExitError`, a sentinel that is **not** caught by `pcall`/`xpcall`, nor by `Run` and `ProtectedCall`: they do not return it as an error, the panic continues into the Go caller. A host that uses this handler must recover it, or `os.exit` crashes the process.
 
 ```go
 type LuaExitError struct {
@@ -46,12 +46,18 @@ type LuaExitError struct {
 ### Recovering the exit code
 
 ```go
-results, err := v.ProtectedCall(fn, nil)
-if err != nil {
-    var exitErr *vm.LuaExitError
-    if errors.As(err, &exitErr) {
-        fmt.Printf("script exited with code %d\n", exitErr.Code)
-    }
+func runScript(v *vm.VM, proto *compiler.Proto) (code int, err error) {
+    defer func() {
+        if r := recover(); r != nil {
+            exitErr, ok := r.(*vm.LuaExitError)
+            if !ok {
+                panic(r)
+            }
+            code = exitErr.Code
+        }
+    }()
+    _, err = v.Run(proto)
+    return code, err
 }
 ```
 

@@ -88,7 +88,7 @@ provider := vm.NewDefaultOsProvider()
 
 All capabilities enabled. Uses `time.Now()` for time functions, `os.Getenv` for environment variables, and Go's `time` package for date formatting with full strftime support.
 
-`os.clock()` returns elapsed CPU time since the provider was created. `os.setlocale` only supports the `"C"` locale (Go has no native locale support).
+`os.clock()` returns the elapsed time since the provider was created, not CPU time as in reference Lua. `os.setlocale` has no effect (Go has no native locale support): it accepts `"C"` and `""`, which reports the name from `LC_ALL`/`LANG`, and returns `nil` for any other name. No capability gates it.
 
 Date formatting supports all standard strftime specifiers: `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%A`, `%a`, `%B`, `%b`, `%c`, `%x`, `%X`, `%Z`, `%z`, and more. Use `!` prefix for UTC (e.g., `os.date("!%Y-%m-%d")`).
 

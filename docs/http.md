@@ -180,6 +180,7 @@ When a Lua table is passed as a request body, it is automatically converted to J
 - Sequential integer keys starting from 1 produce a JSON array
 - All other tables produce a JSON object
 - Nested tables are recursively converted
+- A table that contains itself, or is nested more than 1000 levels deep, raises an error
 
 ```lua
 -- Produces JSON array: ["a", "b", "c"]

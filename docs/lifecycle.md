@@ -28,6 +28,8 @@ When `v.Close(ctx)` is called, the VM iterates all registered providers and call
 
 `Close` returns the first error encountered but continues shutting down remaining providers.
 
+`Close` also ends the goroutines of coroutines that the script left suspended, and drops `__gc` finalizers that have not run. Without it a suspended coroutine keeps its goroutine, even after the VM's context is cancelled.
+
 ## Example
 
 ```go

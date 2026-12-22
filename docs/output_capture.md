@@ -44,6 +44,8 @@ func TestMyScript(t *testing.T) {
 Output capture is automatically inherited by coroutine VMs. Print calls from
 inside coroutines are captured in the same buffer as the parent VM.
 
+`warn()` is not captured, and nothing is when a `LuaPrintProvider` is set.
+
 ## Lua API
 
 Two functions are available for inspecting captured output from within Lua:
@@ -85,14 +87,15 @@ print(ok, err)
 --> ~false\t.*boom       -- regex: false + tab + anything + boom
 ```
 
-- `-->  =text` — exact string match against the output line
-- `-->  ~pattern` — Go regexp match against the output line
+- `--> text` or `--> =text` — exact string match against the output line
+- `--> ~pattern` — Go regexp match against the output line
 - Directives are matched against `print()` output lines in order
-- Lines without `-->` produce output that is not checked
+- Every output line needs a directive: a line of output left over fails the test
 
 ### Running Proposed Tests
 
-Proposed test files live in `proposed_tests/` and run via:
+Test files under development can go in a `proposed_tests/` directory at the root
+of the repository, which git ignores. They run via:
 
 ```bash
 go test ./tests/ -run TestProposed -v

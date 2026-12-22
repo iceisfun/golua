@@ -50,8 +50,8 @@ Channels are created by the provider and can be used from both Go and Lua:
 
 ```go
 // Go side
-ch := provider.NewChannel(0)
-ch.Send(ctx, vm.NewString("hello"))
+ch := provider.NewChannel(ctx, 0)
+err := ch.Send(ctx, vm.NewString("hello")) // vm.ErrClosedChannel once closed
 val, ok, err := ch.Recv(ctx)
 ch.Close()
 
@@ -68,11 +68,11 @@ val, ok, received := ch.TryRecv()
 | `chan.select(ch1, ..., timeout?)` | Receive from any ready channel; returns `idx, val, ok` |
 | `ch:send(val)` | Blocking send; raises `send on closed channel` if the channel is or becomes closed |
 | `ch:recv()` | Blocking receive; returns `val, ok` |
-| `ch:close()` | Close the channel |
+| `ch:close()` | Close the channel; raises an error if already closed |
 | `ch:try_send(val)` | Non-blocking send; returns `bool` |
 | `ch:try_recv()` | Non-blocking receive; returns `val, ok, received` |
 
-`chan.select` returns a 1-based index of the channel that fired, or `0` on timeout. The timeout is in seconds and must be a non-negative number; a timeout too long for a Go `time.Duration`, such as `math.huge`, waits about 292 years. Blocking operations respect context cancellation.
+`chan.select` returns a 1-based index of the channel that fired, or `0` on timeout. A trailing number is the timeout in seconds; without one it blocks. The timeout must not be negative, and one too long for a Go `time.Duration`, such as `math.huge`, waits about 292 years. Blocking operations respect context cancellation.
 
 ## Default Implementation
 

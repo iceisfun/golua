@@ -68,6 +68,7 @@ func (r *Result) HasErrors() bool
 ```go
 type Diagnostic struct {
     Severity        int    // Hint, Info, Warning, or Error
+    Code            string // stable identifier of the problem class
     Message         string // human-readable error message
     StartLineNumber int    // 1-based line
     StartColumn     int    // 1-based column
@@ -76,10 +77,19 @@ type Diagnostic struct {
 }
 ```
 
+`Code` does not change when a message is reworded. The values are the `Code*`
+constants of the package, such as `check.CodeUnexpectedSymbol`
+(`"unexpected-symbol"`), with `check.CodeSyntaxError` as the fallback.
+
 ## Limitations
 
-- **One error per call** — the parser stops at the first error (no recovery).
-- **End = Start** — the parser doesn't track token spans, so end positions equal
-  start positions.
+- **Line-level recovery** — after an error, `Check` blanks the source up to and
+  including the error line and parses the rest, so it reports at most one error
+  per line and at most ten in total. When the blanked line opened a block, a
+  later line can produce a follow-up error.
+- **Approximate spans** — a diagnostic covers the token named in the message, or
+  one column. It never spans lines.
+- **Syntax only** — errors found by the compiler, such as a `goto` without a
+  visible label, are not reported.
 - **Error severity only** — only `Error` severity is currently produced (no
   warnings or hints yet).

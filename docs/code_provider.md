@@ -1,6 +1,6 @@
 # Code Provider
 
-The `LuaCodeProvider` interface controls what Lua scripts can load via `dofile()`, `loadfile()`, and `require`. Without a code provider, these functions are unavailable.
+The `LuaCodeProvider` interface controls what Lua scripts can load via `dofile()`, `loadfile()`, and `require`. Without a code provider, `dofile` and `loadfile` are unavailable and `require` finds only preloaded modules.
 
 ## Quick Start
 
@@ -50,7 +50,7 @@ Controls which loading functions are registered when `stdlib.Open` runs:
 
 `load()` is always available (loads from strings, not files).
 
-The `require` module searcher uses `LoadChunk` to find Lua modules. If no code provider is set, only `package.preload` and `package.loaded` searchers are active.
+The `require` module searcher uses `LoadChunk` to find Lua modules. If no code provider is set, only modules in `package.loaded` and `package.preload` are found.
 
 ## Default Implementation: DirCodeProvider
 
@@ -61,7 +61,9 @@ provider := vm.NewDirCodeProvider("/app/scripts", vm.LuaLoaderCaps{
 })
 ```
 
-`DirCodeProvider` loads files from a root directory using `os.DirFS`. Paths are cleaned and confined to the root directory (plus the OS temp directory for compatibility). Path traversal outside the root is rejected.
+`DirCodeProvider` loads files from a root directory. A name, relative or absolute, must resolve inside the root with symlinks followed; anything else is refused with "access denied". The OS temp directory is not loadable. The one exception is a name returned by `os.tmpname`, which lives in a private directory of the process, so a script can write a chunk there and load it back. An empty root admits nothing.
+
+`provider.AllowRoot(dir)` admits another directory. Call it before handing the provider to a VM; `AllowRoot("/")` lifts the confinement.
 
 ## Custom Implementation
 
@@ -87,5 +89,5 @@ func (l *InMemoryLoader) Capabilities(ctx context.Context) vm.LuaLoaderCaps {
 
 - Without a provider, `dofile` and `loadfile` do not exist
 - Capabilities independently gate each function
-- `DirCodeProvider` confines access to a single directory tree
+- `DirCodeProvider` confines access to its root directories. The confinement is best effort, not a security boundary for hostile code
 - Custom providers can implement any access policy (allowlists, audit logging, rate limiting)

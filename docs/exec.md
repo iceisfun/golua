@@ -43,9 +43,12 @@ local r = exec.run("sh", "-c", "echo out; echo err >&2", {merge_stderr = true})
 | Field     | Type    | Description                    |
 |-----------|---------|--------------------------------|
 | `success` | boolean | true if exit code is 0         |
-| `code`    | number  | exit code                      |
+| `code`    | number  | exit code, -1 if killed        |
 | `stdout`  | string  | captured standard output       |
 | `stderr`  | string  | captured standard error        |
+
+A command that cannot be started, such as one that is not in `PATH`, raises an
+error, also in `exec.spawn`. In `exec.run_shell` the shell reports it with code 127.
 
 ### exec.spawn(cmd, args..., [opts])
 
@@ -114,10 +117,12 @@ Closes the stdin pipe. Required for processes that read until EOF (e.g., `sort`)
 
 ### p:wait([ms])
 
-Without arguments, blocks until the process completes and returns a result table.
+Without arguments, blocks until the process completes and returns a result table
+with `success` and `code`, plus `signal` if a signal ended the process. Output is
+not part of it; read that from the handle.
 
-With a timeout in milliseconds, returns `result, done` where `done` is false
-if the timeout expired.
+With a timeout in milliseconds, returns `result, done`. If the timeout expired,
+`result` is nil and `done` is false.
 
 ```lua
 -- Blocking
@@ -140,11 +145,12 @@ Sends SIGKILL to the process and all its children (process group kill).
 
 ### p:exit_code()
 
-Returns the exit code, or nil if the process hasn't completed.
+Returns the exit code (-1 if a signal ended the process), or nil if the process
+hasn't completed.
 
 ### p:stderr()
 
-Reads a line from stderr. Returns nil at EOF.
+Reads a line from stderr. Returns nil at EOF, or if stderr is merged into stdout.
 
 ### Lifetime
 

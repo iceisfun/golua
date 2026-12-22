@@ -48,7 +48,8 @@ Each capability independently gates one or more `debug.*` functions:
 | Capability | Functions |
 |-----------|-----------|
 | `AllowTraceback` | `debug.traceback` |
-| `AllowStackDepth` | stack depth queries |
+| `AllowStackDepth` | `debug.stackdepth` (extension: current call depth) |
+| `AllowWhere` | `debug.where` (extension: source and line of a stack level) |
 | `AllowGetInfo` | `debug.getinfo` |
 | `AllowGetLocal` | `debug.getlocal` |
 | `AllowSetLocal` | `debug.setlocal` |
@@ -61,6 +62,11 @@ Each capability independently gates one or more `debug.*` functions:
 | `AllowGetMetatable` | `debug.getmetatable` |
 | `AllowSetMetatable` | `debug.setmetatable` |
 | `AllowGetRegistry` | `debug.getregistry` |
+| `AllowGetUserValue` | `debug.getuservalue` |
+| `AllowSetUserValue` | `debug.setuservalue` |
+| `AllowSetCStackLimit` | `debug.setcstacklimit` (accepted for compatibility) |
+
+`debug.debug`, reference Lua's interactive console, is not provided (see [wontfix/debug-debug-console](../wontfix/debug-debug-console/)).
 
 ## Default Implementation
 
@@ -68,7 +74,7 @@ Each capability independently gates one or more `debug.*` functions:
 provider := vm.NewDefaultDebugProvider()
 ```
 
-Enables all capabilities. Use a custom provider to selectively disable dangerous operations like `debug.setlocal` or `debug.sethook` in untrusted environments.
+Enables all capabilities. Use a custom provider to selectively disable operations like `debug.setlocal` or `debug.sethook` that a script should not have.
 
 ## Custom Implementation
 
@@ -92,6 +98,6 @@ func (d *ReadOnlyDebug) Capabilities(ctx context.Context) vm.LuaDebugCaps {
 ## Security
 
 - Without a provider, `debug.*` does not exist
-- `debug.sethook`, `debug.setlocal`, `debug.setupvalue`, and `debug.upvaluejoin` can modify running code — disable these for untrusted scripts
-- `debug.getregistry` exposes VM internals — disable for sandboxed scripts
+- `debug.sethook`, `debug.setlocal`, `debug.setupvalue`, and `debug.upvaluejoin` can modify running code — disable these where scripts do not need them
+- `debug.getregistry` exposes VM internals — disable it unless a script needs it
 - `debug.setmetatable` can change any value's metatable — disable for safety
