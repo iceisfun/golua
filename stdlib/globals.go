@@ -395,7 +395,7 @@ func luaPcall(v *vm.VM) int {
 
 	// Call the function with error protection
 	// ProtectedCall handles __call metamethods for tables
-	results, err := v.ProtectedCallRaw(fn, args)
+	results, err := v.ProtectedCallDiscardTraceback(fn, args)
 
 	// Clear the error call stack snapshot — pcall has consumed the error,
 	// so stale frames shouldn't leak into subsequent unrelated tracebacks.
