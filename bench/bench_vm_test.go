@@ -17,3 +17,11 @@ func BenchmarkClosureAlloc(b *testing.B) {
 func BenchmarkMetamethod(b *testing.B) {
 	benchmarkScript(b, "metamethod.lua")
 }
+
+func BenchmarkArith(b *testing.B) {
+	benchmarkScript(b, "arith.lua")
+}
+
+func BenchmarkQueens(b *testing.B) {
+	benchmarkScript(b, "queens.lua")
+}
