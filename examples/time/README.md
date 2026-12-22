@@ -14,7 +14,8 @@ Non-standard extension for millisecond-precision timing.
 ### time.tick
 
 Designed for periodic logic inside hot loops. Returns `true` at most once
-per `ms` milliseconds, `false` on all other calls.
+per `ms` milliseconds, `false` on all other calls. The first call for a key
+returns `true`.
 
 ```lua
 -- auto-keyed by callsite (source:line)
@@ -28,7 +29,7 @@ if time.tick("heartbeat", 1000) then send_heartbeat() end
 ```
 
 When `name` is omitted, each callsite gets its own independent timer
-automatically via the source location.
+automatically via the source location (file and line).
 
 ### time.once
 

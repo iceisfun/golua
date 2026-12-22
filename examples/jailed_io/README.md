@@ -23,7 +23,7 @@ This is useful for applications like games or embedded systems that may need a v
 
 ### LuaIoProvider
 
-Controls how Lua opens and reads files. Implement this to back `io.open`, `io.close`, `io.lines`, and `io.type`.
+Controls how Lua opens and reads files. Implement this to back the `io` library and `os.tmpname`, `os.remove`, and `os.rename`.
 
 ```go
 type LuaIoProvider interface {
@@ -45,8 +45,8 @@ type LuaFile interface {
     Seek(ctx context.Context, whence string, offset int64) (int64, error)
     Flush(ctx context.Context) error
     Close(ctx context.Context) error
-    IsClosed() bool
-    // ... plus SetVBuf; see vm/io_provider.go for the full interface
+    IsClosed(ctx context.Context) bool
+    // ... plus SetVBuf and IsStd; see vm/io_provider.go for the full interface
 }
 
 type LuaIoCaps struct {
@@ -97,8 +97,12 @@ if err := v.SetIoProvider(ioProvider); err != nil {
 }
 ```
 
-- Uses `os.DirFS` to prevent path traversal
+- Resolves each name, symlinks included, and refuses it unless it lands inside the root
+- `ioProvider.AllowRoot(dir)` adds another readable directory; call it before the provider is handed to a VM
 - Only allows `"r"` and `"rb"` modes (read-only)
+- Has no standard streams, so `io.stdin`, `io.stdout`, and `io.stderr` are absent
+
+The jail is best effort, not a security boundary for hostile code.
 
 ### DefaultOsProvider
 
@@ -119,4 +123,4 @@ filtered := vm.NewFilteredOsProvider(func(name string) bool {
 })
 ```
 
-Only the listed environment variables are accessible.
+Only the variables the filter accepts are visible to `os.getenv`.

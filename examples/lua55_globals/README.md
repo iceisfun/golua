@@ -35,6 +35,7 @@ print(x + y)          -- 30
 ```lua
 global<const> PI = 3.14159
 global<const> VERSION = "1.0"
+global print
 
 print(PI)       -- OK: reading a const global
 PI = 3.0        -- COMPILE ERROR: attempt to assign to const variable 'PI'
@@ -78,7 +79,8 @@ end
 ```
 
 This is equivalent to `global greet; greet = function(name) ... end` but
-declares and assigns in one statement.
+declares and assigns in one statement, and raises an error if `greet` already
+has a value (see below).
 
 ---
 
@@ -111,15 +113,20 @@ keys in `_ENV`. All globals still live in the same environment table.
 
 ### It does NOT affect runtime behavior
 
-The checking is purely at compile time. At runtime, `global x = 10` is the same
-as `x = 10` (a SETTABUP into `_ENV`). The only exception is `<const>` globals
-with initializers, which also emit a runtime nil-check (the value must not be
-nil).
+The checking of names is purely at compile time, and `<const>` does not protect
+the entry in `_ENV` at runtime. The only runtime check is on declarations that
+assign: `global x = 10` and `global function f() ... end` first check that the
+global is still nil, and raise an error if it already has a value:
+
+```lua
+x = 1
+global x = 10         -- RUNTIME ERROR: global 'x' already defined
+```
 
 ### Undeclared access is a compile-time error, not a runtime one
 
 ```lua
-global x
+global x, print
 print(y)              -- COMPILE ERROR: variable 'y' not declared
 z = 1                 -- COMPILE ERROR: variable 'z' not declared
 ```
@@ -170,7 +177,8 @@ end
 global print, type, tostring, error, pairs, ipairs
 global<const> *       -- everything else (builtins) is read-only
 
--- Your code here -- any typo in a global name is caught at compile time
+-- Your code here -- assigning to an undeclared global is caught at compile
+-- time. Reading one is not: the wildcard allows it.
 ```
 
 ### Strict mode (all globals must be declared)

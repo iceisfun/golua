@@ -45,8 +45,8 @@ const (
 	sourceName = "editor"
 
 	// execTimeout is the wall-clock budget for a single Run request. It backs
-	// up the instruction limit: a tight loop that does no work between
-	// checkpoints still cannot run forever.
+	// up the instruction limit, which does not count the time a script spends
+	// inside library functions.
 	execTimeout = 5 * time.Second
 
 	// maxBody caps request bodies to keep a single client from sending us an
@@ -60,7 +60,7 @@ const (
 // library (string, table, math, etc.) — it cannot touch the filesystem,
 // environment, or network.
 var sandboxLimits = vm.Limits{
-	MaxInstructions: 50_000_000, // ~seconds of CPU; paired with execTimeout
+	MaxInstructions: 50_000_000, // stops a tight loop; paired with execTimeout
 	MaxCallDepth:    500,        // catchable "stack overflow" well before a Go crash
 	MaxStackSlots:   100_000,    // bounds a single unpack/deep call chain
 }
@@ -102,7 +102,7 @@ func handleCheck(w http.ResponseWriter, r *http.Request) {
 
 	// Diagnostic fields already match Monaco's IMarkerData (1-based positions,
 	// severity values matching MarkerSeverity), so they serialize straight to
-	// the client.
+	// the client. End-of-input errors can carry column 0.
 	writeJSON(w, checkResponse{Diagnostics: result.Diagnostics})
 }
 
@@ -168,8 +168,8 @@ func runScript(ctx context.Context, source string) runResponse {
 	defer v.Close(context.Background()) // release providers / finalizers
 
 	// v.Run can return an error or, for some host-level conditions, panic;
-	// recover() converts a panic into an ordinary error so a single bad script
-	// can never take down the server.
+	// recover() converts a panic into an ordinary error so it does not take
+	// down the server.
 	var runErr error
 	func() {
 		defer func() {

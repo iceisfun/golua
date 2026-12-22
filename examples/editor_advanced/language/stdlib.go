@@ -9,8 +9,8 @@ package language
 // detect drift after a stdlib change.
 //
 // Scope note: the entries below mirror exactly what the Run sandbox in main.go
-// registers (basic globals + string, math, table, coroutine, bit32, utf8, and
-// load). Provider-gated modules (io, os, debug, chan, time, exec) are not
+// registers (basic globals + string, math, table, coroutine, bit32, utf8, glob,
+// package, and load). Provider-gated modules (io, os, debug, chan, time, exec) are not
 // enabled in the sandbox, so they are intentionally absent here.
 
 // SymbolKindStdlib is used for stdlib entries in completion sorting.
@@ -75,7 +75,7 @@ var tables = map[string][]StdlibEntry{
 		{Name: "format", Signature: "string.format(fmt, ...)", Doc: "Returns a formatted string (like printf).", Kind: "function", Parent: "string"},
 		{Name: "gsub", Signature: "string.gsub(s, pattern, repl [, n])", Doc: "Replaces occurrences of pattern in s.", Kind: "function", Parent: "string"},
 		{Name: "match", Signature: "string.match(s, pattern [, init])", Doc: "Returns captures from the first match.", Kind: "function", Parent: "string"},
-		{Name: "gmatch", Signature: "string.gmatch(s, pattern)", Doc: "Returns an iterator over all matches.", Kind: "function", Parent: "string"},
+		{Name: "gmatch", Signature: "string.gmatch(s, pattern [, init])", Doc: "Returns an iterator over all matches.", Kind: "function", Parent: "string"},
 		{Name: "pack", Signature: "string.pack(fmt, ...)", Doc: "Packs values into a binary string per the format.", Kind: "function", Parent: "string"},
 		{Name: "unpack", Signature: "string.unpack(fmt, s [, pos])", Doc: "Unpacks values from a binary string per the format.", Kind: "function", Parent: "string"},
 		{Name: "packsize", Signature: "string.packsize(fmt)", Doc: "Returns the byte size of a fixed-size pack format.", Kind: "function", Parent: "string"},
@@ -92,8 +92,8 @@ var tables = map[string][]StdlibEntry{
 		{Name: "exp", Signature: "math.exp(x)", Doc: "Returns e^x.", Kind: "function", Parent: "math"},
 		{Name: "floor", Signature: "math.floor(x)", Doc: "Returns the largest integer <= x.", Kind: "function", Parent: "math"},
 		{Name: "fmod", Signature: "math.fmod(x, y)", Doc: "Returns the remainder of x/y.", Kind: "function", Parent: "math"},
-		{Name: "frexp", Signature: "math.frexp(x)", Doc: "Returns m and e such that x = m * 2^e (GoLua extension).", Kind: "function", Parent: "math"},
-		{Name: "ldexp", Signature: "math.ldexp(m, e)", Doc: "Returns m * 2^e (GoLua extension).", Kind: "function", Parent: "math"},
+		{Name: "frexp", Signature: "math.frexp(x)", Doc: "Returns m and e such that x = m * 2^e.", Kind: "function", Parent: "math"},
+		{Name: "ldexp", Signature: "math.ldexp(m, e)", Doc: "Returns m * 2^e.", Kind: "function", Parent: "math"},
 		{Name: "log", Signature: "math.log(x [, base])", Doc: "Returns the logarithm of x.", Kind: "function", Parent: "math"},
 		{Name: "max", Signature: "math.max(x, ...)", Doc: "Returns the maximum value.", Kind: "function", Parent: "math"},
 		{Name: "min", Signature: "math.min(x, ...)", Doc: "Returns the minimum value.", Kind: "function", Parent: "math"},
@@ -105,7 +105,7 @@ var tables = map[string][]StdlibEntry{
 		{Name: "sqrt", Signature: "math.sqrt(x)", Doc: "Returns the square root of x.", Kind: "function", Parent: "math"},
 		{Name: "tan", Signature: "math.tan(x)", Doc: "Returns the tangent of x (in radians).", Kind: "function", Parent: "math"},
 		{Name: "tointeger", Signature: "math.tointeger(x)", Doc: "Converts x to an integer or returns nil.", Kind: "function", Parent: "math"},
-		{Name: "type", Signature: "math.type(x)", Doc: "Returns \"integer\", \"float\", or false.", Kind: "function", Parent: "math"},
+		{Name: "type", Signature: "math.type(x)", Doc: "Returns \"integer\", \"float\", or nil if x is not a number.", Kind: "function", Parent: "math"},
 		{Name: "ult", Signature: "math.ult(m, n)", Doc: "Unsigned integer comparison.", Kind: "function", Parent: "math"},
 		{Name: "pi", Signature: "math.pi", Doc: "The value of pi (3.14159...).", Kind: "value", Parent: "math"},
 		{Name: "huge", Signature: "math.huge", Doc: "Positive infinity.", Kind: "value", Parent: "math"},
@@ -120,7 +120,7 @@ var tables = map[string][]StdlibEntry{
 		{Name: "unpack", Signature: "table.unpack(list [, i [, j]])", Doc: "Returns elements from a list.", Kind: "function", Parent: "table"},
 		{Name: "pack", Signature: "table.pack(...)", Doc: "Packs arguments into a table with field n.", Kind: "function", Parent: "table"},
 		{Name: "move", Signature: "table.move(a1, f, e, t [, a2])", Doc: "Moves elements between tables.", Kind: "function", Parent: "table"},
-		{Name: "create", Signature: "table.create(n [, nrec])", Doc: "Creates a table pre-sized for n array slots (GoLua/5.5 extension).", Kind: "function", Parent: "table"},
+		{Name: "create", Signature: "table.create(n [, nrec])", Doc: "Creates a table pre-sized for n array slots and nrec other fields (new in Lua 5.5).", Kind: "function", Parent: "table"},
 	},
 	"coroutine": {
 		{Name: "create", Signature: "coroutine.create(f)", Doc: "Creates a new coroutine from function f.", Kind: "function", Parent: "coroutine"},
@@ -129,8 +129,8 @@ var tables = map[string][]StdlibEntry{
 		{Name: "status", Signature: "coroutine.status(co)", Doc: "Returns the status of coroutine co.", Kind: "function", Parent: "coroutine"},
 		{Name: "running", Signature: "coroutine.running()", Doc: "Returns the running coroutine and a boolean.", Kind: "function", Parent: "coroutine"},
 		{Name: "wrap", Signature: "coroutine.wrap(f)", Doc: "Creates a coroutine wrapper function.", Kind: "function", Parent: "coroutine"},
-		{Name: "isyieldable", Signature: "coroutine.isyieldable()", Doc: "Returns true if the coroutine can yield.", Kind: "function", Parent: "coroutine"},
-		{Name: "close", Signature: "coroutine.close(co)", Doc: "Closes a coroutine.", Kind: "function", Parent: "coroutine"},
+		{Name: "isyieldable", Signature: "coroutine.isyieldable([co])", Doc: "Returns true if the coroutine can yield.", Kind: "function", Parent: "coroutine"},
+		{Name: "close", Signature: "coroutine.close([co])", Doc: "Closes coroutine co, or the running coroutine, and its pending to-be-closed variables.", Kind: "function", Parent: "coroutine"},
 	},
 	"bit32": {
 		{Name: "band", Signature: "bit32.band(...)", Doc: "Bitwise AND of arguments.", Kind: "function", Parent: "bit32"},
@@ -148,15 +148,15 @@ var tables = map[string][]StdlibEntry{
 	},
 	"utf8": {
 		{Name: "char", Signature: "utf8.char(...)", Doc: "Returns a string from Unicode codepoints.", Kind: "function", Parent: "utf8"},
-		{Name: "codepoint", Signature: "utf8.codepoint(s [, i [, j]])", Doc: "Returns codepoints from a UTF-8 string.", Kind: "function", Parent: "utf8"},
-		{Name: "codes", Signature: "utf8.codes(s)", Doc: "Returns an iterator over UTF-8 codepoints.", Kind: "function", Parent: "utf8"},
-		{Name: "len", Signature: "utf8.len(s [, i [, j]])", Doc: "Returns the number of UTF-8 characters.", Kind: "function", Parent: "utf8"},
-		{Name: "offset", Signature: "utf8.offset(s, n [, i])", Doc: "Returns the byte position of the n-th character.", Kind: "function", Parent: "utf8"},
+		{Name: "codepoint", Signature: "utf8.codepoint(s [, i [, j [, lax]]])", Doc: "Returns codepoints from a UTF-8 string.", Kind: "function", Parent: "utf8"},
+		{Name: "codes", Signature: "utf8.codes(s [, lax])", Doc: "Returns an iterator over UTF-8 codepoints.", Kind: "function", Parent: "utf8"},
+		{Name: "len", Signature: "utf8.len(s [, i [, j [, lax]]])", Doc: "Returns the number of UTF-8 characters.", Kind: "function", Parent: "utf8"},
+		{Name: "offset", Signature: "utf8.offset(s, n [, i])", Doc: "Returns the start and end byte positions of the n-th character.", Kind: "function", Parent: "utf8"},
 		{Name: "charpattern", Signature: "utf8.charpattern", Doc: "Pattern matching a single UTF-8 character.", Kind: "value", Parent: "utf8"},
 	},
 	"glob": {
 		{Name: "match", Signature: "glob.match(pattern, name)", Doc: "Reports whether name matches the Go-style glob pattern.", Kind: "function", Parent: "glob"},
-		{Name: "match_words", Signature: "glob.match_words(pattern, name)", Doc: "Splits on whitespace and matches each word against the pattern.", Kind: "function", Parent: "glob"},
+		{Name: "match_words", Signature: "glob.match_words(pattern, name)", Doc: "Splits pattern and name on whitespace and matches them word by word.", Kind: "function", Parent: "glob"},
 		{Name: "match_named", Signature: "glob.match_named(pattern, text)", Doc: "Returns matched and a table of named captures.", Kind: "function", Parent: "glob"},
 		{Name: "has_pattern", Signature: "glob.has_pattern(s)", Doc: "Reports whether s contains glob metacharacters.", Kind: "function", Parent: "glob"},
 	},

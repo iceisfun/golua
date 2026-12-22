@@ -17,7 +17,8 @@ go run ./examples/editor_advanced
   plus curated stdlib metadata in `language/stdlib.go`
 - hover docs for stdlib symbols and user-declared names
 - sandboxed execution with a wall-clock timeout, instruction/stack limits, and
-  no host providers (no filesystem, environment, or process access)
+  no host providers (no filesystem, environment, or process access); memory use
+  is not limited, and the limits are best effort, not a security boundary
 
 ## How it stays accurate
 

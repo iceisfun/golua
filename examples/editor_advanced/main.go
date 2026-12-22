@@ -187,7 +187,7 @@ func executeLua(source string) (output string, retErr error) {
 	}
 
 	// The context bounds wall-clock time; the limits bound CPU/stack so a
-	// runaway script (e.g. `while true do end`) can't wedge the server. No
+	// runaway script (e.g. `while true do end`) is stopped. No
 	// io/os/debug providers are registered, so the sandbox cannot touch the
 	// host filesystem, environment, or processes. (The language metadata in
 	// language/stdlib.go mirrors exactly this set of modules.)

@@ -25,7 +25,8 @@ go run ./examples/editor/
 - **`POST /api/check`** calls `check.Check`, which parses partial/incomplete
   source and returns `check.Diagnostic` values. Their fields already match
   Monaco's `IMarkerData` (1-based positions, severity = `MarkerSeverity`), so
-  they map straight to `monaco.editor.setModelMarkers`.
+  they map straight to `monaco.editor.setModelMarkers`. An error at the end of
+  the input can report column 0.
 - **`POST /api/run`** parses, compiles, and runs the source in a brand-new VM
   per request. It returns captured output plus a structured error: the message
   is phase-tagged (`parse error:` / `compile error:` / `runtime error:`) and
@@ -44,8 +45,12 @@ Each run gets a fresh VM that is sandboxed two ways:
   (`string`, `table`, `math`, …). It cannot touch the filesystem, environment,
   or network. Request bodies are capped at 256 KiB.
 
-`v.Run` is additionally wrapped in `recover()` so a single bad script can never
-crash the server.
+`v.Run` is additionally wrapped in `recover()` so a panic in one run becomes an
+error response instead of ending the server.
+
+Memory use is not limited, and the VM's limits are best effort rather than a
+security boundary. The server listens on 127.0.0.1 only; do not expose it to
+untrusted users without isolation at the process or OS level.
 
 ## See also
 

@@ -28,7 +28,9 @@ In this example the following standard Lua debug functions are **left out**
 - `debug.getlocal` / `debug.setlocal` — no local variable access
 - `debug.getupvalue` / `debug.setupvalue` — no upvalue mutation
 - `debug.getinfo` — no full frame introspection
-- `debug.setmetatable` — no metatable mutation via debug
+- `debug.getmetatable` / `debug.setmetatable` — no metatable access via debug
+- `debug.getuservalue` / `debug.setuservalue` — no user value access
+- `debug.getregistry` — no registry access
 - `debug.upvalueid` / `debug.upvaluejoin` — no upvalue identity
 
 ## Security

@@ -15,7 +15,7 @@ are deliberately encoded in ordinary Lua comments so that:
 1. **Reference Lua executes the same source unchanged.** A `.lua` file
    with a directive header runs identically under `lua` / `lua5.5.0`
    and under golua. The reference interpreter ignores the comments.
-2. **golua's lexer and parser are unaffected.** Directives are stripped
+2. **golua's lexer and parser are unaffected.** Directives are read
    by the standalone `directives` package; the lexer continues to
    discard all comments. There is no grammar change, no new tokens,
    no new AST nodes, and no bytecode change.

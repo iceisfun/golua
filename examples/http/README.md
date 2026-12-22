@@ -15,6 +15,12 @@ Non-standard extension for HTTP requests via Go's `net/http`.
 | `http.options(url [, opts])` | OPTIONS request |
 | `http.fetch(opts)` | Full request pipeline |
 
+`opts` may set `headers` (a table of strings) and `timeout`. `http.fetch` takes
+`url` (required), `method` (default `GET`), `headers`, `body` and `timeout`.
+
+A request that fails (no connection, timeout) raises an error; use `pcall` to
+handle it. An HTTP error status is returned like any other response.
+
 ## Response
 
 All methods return a table:
@@ -34,12 +40,14 @@ All methods return a table:
 Table bodies are automatically encoded as JSON:
 
 ```lua
--- sends {"name":"alice","id":42}
+-- sends {"id":42,"name":"alice"} (object keys are sorted)
 http.post(url, { name = "alice", id = 42 })
 
 -- sends ["a","b","c"]
 http.post(url, { "a", "b", "c" })
 ```
+
+A body that contains itself, or that nests too deeply, raises an error.
 
 ## Timeouts
 

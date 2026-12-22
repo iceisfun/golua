@@ -23,20 +23,20 @@ type LuaTable interface {
 The mutating methods return an `error` so Go callers can react to invalid keys
 without a panic crossing the boundary (see `main.go`, which checks every `Set`).
 
-The default implementation (`*Table`) stores hash keys in an ordered slice, so `Next()` yields them in insertion order. This makes iteration deterministic as long as the table is not modified during traversal.
+The default implementation (`*Table`) stores hash keys in an ordered slice, so `Next()` yields them in insertion order as long as no key has been removed. This makes iteration deterministic as long as the table is not modified during traversal.
 
 ## Iteration Guarantees
 
 - **Deterministic order**: The same table iterated twice (without modification) produces the same key sequence.
-- **Insertion-ordered hash part**: Hash keys appear in the order they were first inserted.
+- **Insertion-ordered hash part**: Hash keys appear in the order they were first inserted. After a removal, a new key may take the removed key's place in the order.
 - **Array-first traversal**: `Next(nil)` visits the array part (integer keys 1..n) before the hash part.
 - **No Go map ordering**: The implementation does not rely on Go's `range map` ordering.
 
 ## Important Notes
 
-- **Mutation invalidates iteration**: Inserting or deleting keys during a `Next()` traversal may skip keys or produce duplicates.
+- **Do not insert while iterating**: Adding new keys during a `Next()` traversal leaves the traversal undefined, as in standard Lua. Assigning to existing keys, including removing them by setting them to nil, is allowed.
 - **No implicit thread safety**: Concurrent reads are safe, but concurrent read+write requires external synchronization.
-- `Len()` returns the array part length (the `#` operator), not the total number of entries.
+- `Len()` returns the sequence length (the raw `#` operator), not the total number of entries.
 
 ## Running
 

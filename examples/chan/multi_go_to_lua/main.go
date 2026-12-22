@@ -1,6 +1,6 @@
 // Example: Multiple Go producers, Lua consumer using chan.select.
 //
-// Three Go goroutines send messages on separate channels.
+// A Go goroutine runs three producers in turn, each sending on its own channel.
 // Lua uses chan.select to receive from whichever channel has data.
 package main
 

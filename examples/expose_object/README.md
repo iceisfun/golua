@@ -96,8 +96,9 @@ print(action)                   --> "Goblin heals for 10"
   dead enemy is a no-op. Go enforces this; Lua cannot bypass it.
 
 - **No panics escape into Lua.** All Go methods check preconditions (alive
-  state, non-negative amounts) before mutating. Invalid inputs are silently
-  ignored, not errors.
+  state, positive amounts) before mutating. Zero and negative amounts are
+  silently ignored, not errors. The adapter does not check argument types; test
+  them with `IsNumber()` and friends if scripts may pass the wrong ones.
 
 - **No shared mutable state is exposed.** Lua receives closures, not struct
   pointers. There is no way to read or write a Go field without going through

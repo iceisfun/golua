@@ -34,7 +34,7 @@ Loaded again:	20
 
 [Provider] Loading 'utils.lua' (requested by: restricted.lua)
 Utils loaded:	10
-Expected error:	[string "restricted.lua"]:8: access denied: config.lua
+Expected error:	access denied: config.lua
 
 === Complete ===
 ```
@@ -51,8 +51,8 @@ type LuaCodeProvider interface {
 }
 
 type LuaCallerContext struct {
-    ScriptName string // which script is requesting
-    VMID       string // optional VM identifier
+    ScriptName string // which script is requesting (the host names its own chunk with v.SetChunkName)
+    VMID       string // optional VM identifier, set with v.SetVMID
     CallDepth  int    // call stack depth
 }
 
@@ -82,8 +82,8 @@ type SafeFileProvider struct {
     allowed  []string
 }
 
-func (p *SafeFileProvider) LoadChunk(ctx context.Context, name string, caller *LuaCallerContext) ([]byte, string, error) {
-    // Validate path is within allowed directories
+func (p *SafeFileProvider) LoadChunk(ctx context.Context, name string, caller *vm.LuaCallerContext) ([]byte, string, error) {
+    // Validate path is within allowed directories (isWithinAllowed is your own policy)
     fullPath := filepath.Join(p.basePath, name)
     if !isWithinAllowed(fullPath, p.allowed) {
         return nil, "", errors.New("access denied")
@@ -93,10 +93,12 @@ func (p *SafeFileProvider) LoadChunk(ctx context.Context, name string, caller *L
 }
 ```
 
+The library also has a ready-made provider for a directory: `vm.NewDirCodeProvider(root, caps)`.
+
 ### Logging/Auditing
 
 ```go
-func (p *AuditProvider) LoadChunk(ctx context.Context, name string, caller *LuaCallerContext) ([]byte, string, error) {
+func (p *AuditProvider) LoadChunk(ctx context.Context, name string, caller *vm.LuaCallerContext) ([]byte, string, error) {
     log.Printf("AUDIT: %s loading %s at depth %d",
         caller.ScriptName, name, caller.CallDepth)
     return p.inner.LoadChunk(ctx, name, caller)

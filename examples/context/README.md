@@ -21,9 +21,10 @@ looks like this:
 === Context Cancellation Example ===
 
 Game round started — NPC AI script running...
-tick=100000 dt=0.000
-tick=200000 dt=0.000
-tick=300000 dt=0.000
+tick=100000 dt=0.003
+tick=200000 dt=0.003
+tick=300000 dt=0.003
+...
 
 Script stopped after 500ms
 Exit reason: execution interrupted: context deadline exceeded
