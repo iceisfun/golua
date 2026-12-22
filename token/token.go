@@ -162,6 +162,11 @@ type PosError struct {
 	// errors (notably "C stack overflow") via luaD_throw rather than
 	// luaX_syntaxerror, so they carry no position; set Bare for those.
 	Bare bool
+	// Start is where the token containing the error begins, for errors found
+	// inside a string or an unfinished long comment. Pos is then the place in
+	// the token where scanning stopped, possibly on a later line. Start is the
+	// zero Pos for errors that Pos alone locates.
+	Start Pos
 }
 
 // Error returns the error message prefixed with source:line (without column),

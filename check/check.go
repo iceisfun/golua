@@ -158,9 +158,12 @@ func toDiagnostic(input string, err error) Diagnostic {
 	// Widen the span so the editor renders a visible squiggle rather than a
 	// zero-width marker. Prefer the width of the "near '<token>'" clause the
 	// parser appends (the offending token sits at pe.Pos); otherwise fall back
-	// to a single column.
+	// to a single column. An error inside a string sits past the start of its
+	// token, so its span comes from the token's own start.
 	if pe.Pos.Column > 0 {
-		if atEnd := pe.Pos.Offset >= len(input); atEnd && pe.Pos.Column > 1 {
+		if pe.Start.Line > 0 {
+			d.StartColumn, d.EndColumn = stringErrorSpan(input, pe)
+		} else if atEnd := pe.Pos.Offset >= len(input); atEnd && pe.Pos.Column > 1 {
 			// Nothing is left to underline at the end of the source, so mark
 			// the last character before it.
 			d.StartColumn = pe.Pos.Column - 1
@@ -172,6 +175,25 @@ func toDiagnostic(input string, err error) Diagnostic {
 		}
 	}
 	return d
+}
+
+// stringErrorSpan returns the columns covered by an error inside a string or
+// long comment: from the opening delimiter through the character where scanning
+// stopped, or up to the line break or end of the source it ran into. The error
+// belongs to the line where scanning stopped, so when the token began on an
+// earlier line the span starts at column 1.
+func stringErrorSpan(input string, pe *token.PosError) (start, end int) {
+	start, end = 1, pe.Pos.Column
+	if pe.Start.Line == pe.Pos.Line {
+		start = pe.Start.Column
+	}
+	if off := pe.Pos.Offset; off < len(input) && input[off] != '\n' && input[off] != '\r' {
+		end++
+	}
+	if end <= start {
+		end = start + 1
+	}
+	return start, end
 }
 
 // classify maps a parser/lexer message to a stable diagnostic code. Matching is

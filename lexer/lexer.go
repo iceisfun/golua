@@ -273,7 +273,11 @@ func (l *Lexer) Next() (token.Token, error) {
 			return l.scanDoubleOp(pos, ':', token.DBCOLON)
 
 		case l.current == '"', l.current == '\'':
-			return l.scanString(pos)
+			tok, err := l.scanString(pos)
+			if pe, ok := err.(*token.PosError); ok {
+				pe.Start = pos
+			}
+			return tok, err
 
 		case l.current == '.':
 			return l.scanDot(pos)
@@ -331,7 +335,7 @@ func (l *Lexer) scanMinus(pos token.Pos) (token.Token, bool, error) {
 		sep := l.scanSep()
 		if sep >= 2 {
 			// Long comment
-			if err := l.scanLongString(nil, sep); err != nil {
+			if err := l.scanLongString(pos, nil, sep); err != nil {
 				return token.Token{}, false, err
 			}
 			return token.Token{}, false, nil // skip comment, keep scanning
@@ -365,8 +369,9 @@ func (l *Lexer) scanSep() int {
 }
 
 // scanLongString reads a long string/comment body. If buf is non-nil,
-// the content (minus delimiters) is collected into it.
-func (l *Lexer) scanLongString(buf *strings.Builder, sep int) error {
+// the content (minus delimiters) is collected into it. start is where the
+// string or comment begins.
+func (l *Lexer) scanLongString(start token.Pos, buf *strings.Builder, sep int) error {
 	startLine := l.line
 	l.readChar() // skip second bracket of opening
 
@@ -385,8 +390,9 @@ func (l *Lexer) scanLongString(buf *strings.Builder, sep int) error {
 				kind = "comment"
 			}
 			return &token.PosError{
-				Pos: token.Pos{Source: l.source, Line: l.line, Column: 1},
-				Msg: fmt.Sprintf("unfinished long %s (starting at line %d) near <eof>", kind, startLine),
+				Pos:   l.currentPos(),
+				Msg:   fmt.Sprintf("unfinished long %s (starting at line %d) near <eof>", kind, startLine),
+				Start: start,
 			}
 
 		case ']':
@@ -434,7 +440,7 @@ func (l *Lexer) scanBracketOrLongString(pos token.Pos) (token.Token, error) {
 	sep := l.scanSep()
 	if sep >= 2 {
 		var buf strings.Builder
-		if err := l.scanLongString(&buf, sep); err != nil {
+		if err := l.scanLongString(pos, &buf, sep); err != nil {
 			return token.Token{}, err
 		}
 		// Capture raw source text with delimiters for "near" context.

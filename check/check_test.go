@@ -229,3 +229,24 @@ func TestCheckColumns(t *testing.T) {
 		"if true then\n": {2, 1, 2},
 	})
 }
+
+func TestCheckStringErrorColumns(t *testing.T) {
+	checkSpans(t, map[string][3]int{
+		"x = 'abc":              {1, 5, 9},
+		"x = 'abc\ny = 1":       {1, 5, 9},
+		"\nx = \"abc\r\ny = 1":  {2, 5, 9},
+		"\nx = 'abc":            {2, 5, 9},
+		"x = '\u00e9\u4e16\n":   {1, 5, 8},
+		"x = '":                 {1, 5, 6},
+		"x = 'a\\qb'":           {1, 5, 9},  // through the bad escape
+		"\nx = '\\xZZ' .. 'b'":  {2, 5, 9},  // through the bad digit
+		"x = 'a\\999b' .. 'c'":  {1, 5, 13}, // the whole literal
+		"x = 'a\\u{12":          {1, 5, 12},
+		"x = [[abc":             {1, 5, 10},
+		"--[[abc":               {1, 1, 8},
+		"x = 1 --[==[ abc]]\n":  {2, 1, 2},
+		"x = [[abc\nde\nfgh":    {3, 1, 4}, // the line where the source ends
+		"x = 'abc\\\nde\ny = 1": {2, 1, 3}, // the line that was not continued
+		"x = 'abc\\\nd\\q'":     {2, 1, 4},
+	})
+}
