@@ -255,23 +255,24 @@ func (co *Coroutine) resumeWith(v *vm.VM, args []vm.Value) bool {
 	return true
 }
 
+// coroutineLibrary is the contents of the coroutine table.
+var coroutineLibrary = library{
+	{"create", vm.NewNativeFunc(coCreate)},
+	{"resume", vm.NewNativeFunc(coResume)},
+	{"yield", vm.NewNativeFunc(coYield)},
+	{"status", vm.NewNativeFunc(coStatus)},
+	{"running", vm.NewNativeFunc(coRunning)},
+	{"wrap", vm.NewNativeFunc(coWrap)},
+	{"isyieldable", vm.NewNativeFunc(coIsYieldable)},
+	{"close", vm.NewNativeFunc(coClose)},
+}
+
 func openCoroutine(v *vm.VM) {
-	co := vm.NewEmptyTable()
-
-	co.SetString("create", vm.NewNativeFunc(coCreate))
-	co.SetString("resume", vm.NewNativeFunc(coResume))
-	co.SetString("yield", vm.NewNativeFunc(coYield))
-	co.SetString("status", vm.NewNativeFunc(coStatus))
-	co.SetString("running", vm.NewNativeFunc(coRunning))
-	co.SetString("wrap", vm.NewNativeFunc(coWrap))
-	co.SetString("isyieldable", vm.NewNativeFunc(coIsYieldable))
-	co.SetString("close", vm.NewNativeFunc(coClose))
-
-	v.SetGlobal("coroutine", vm.NewTable(co))
+	v.SetGlobal("coroutine", vm.NewTable(newLibraryTable(coroutineLibrary, 0)))
 
 	// Create and store the main thread object so coroutine.running()
 	// returns a stable, non-nil identity for the main thread.
-	mainThread := vm.NewEmptyTable()
+	mainThread := vm.NewTableWithSize(0, 1)
 	mainThread.SetString("__coroutine_id", vm.NewInt(0))
 	mainThread.SetThread(true)
 	mainThread.SetVMRef(v)

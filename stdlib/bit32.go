@@ -4,23 +4,24 @@ import (
 	"github.com/iceisfun/golua/v2/vm"
 )
 
+// bit32Library is the contents of the bit32 table.
+var bit32Library = library{
+	{"arshift", vm.NewNativeFunc(bit32Arshift)},
+	{"band", vm.NewNativeFunc(bit32Band)},
+	{"bnot", vm.NewNativeFunc(bit32Bnot)},
+	{"bor", vm.NewNativeFunc(bit32Bor)},
+	{"btest", vm.NewNativeFunc(bit32Btest)},
+	{"bxor", vm.NewNativeFunc(bit32Bxor)},
+	{"extract", vm.NewNativeFunc(bit32Extract)},
+	{"replace", vm.NewNativeFunc(bit32Replace)},
+	{"lrotate", vm.NewNativeFunc(bit32Lrotate)},
+	{"rrotate", vm.NewNativeFunc(bit32Rrotate)},
+	{"lshift", vm.NewNativeFunc(bit32Lshift)},
+	{"rshift", vm.NewNativeFunc(bit32Rshift)},
+}
+
 func openBit32(v *vm.VM) {
-	b := vm.NewEmptyTable()
-
-	b.SetString("arshift", vm.NewNativeFunc(bit32Arshift))
-	b.SetString("band", vm.NewNativeFunc(bit32Band))
-	b.SetString("bnot", vm.NewNativeFunc(bit32Bnot))
-	b.SetString("bor", vm.NewNativeFunc(bit32Bor))
-	b.SetString("btest", vm.NewNativeFunc(bit32Btest))
-	b.SetString("bxor", vm.NewNativeFunc(bit32Bxor))
-	b.SetString("extract", vm.NewNativeFunc(bit32Extract))
-	b.SetString("replace", vm.NewNativeFunc(bit32Replace))
-	b.SetString("lrotate", vm.NewNativeFunc(bit32Lrotate))
-	b.SetString("rrotate", vm.NewNativeFunc(bit32Rrotate))
-	b.SetString("lshift", vm.NewNativeFunc(bit32Lshift))
-	b.SetString("rshift", vm.NewNativeFunc(bit32Rshift))
-
-	v.SetGlobal("bit32", vm.NewTable(b))
+	v.SetGlobal("bit32", vm.NewTable(newLibraryTable(bit32Library, 0)))
 }
 
 // toUint32 converts a Lua value to a uint32, truncating as needed.

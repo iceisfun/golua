@@ -6,21 +6,22 @@ import (
 	"github.com/iceisfun/golua/v2/vm"
 )
 
-func openUtf8(v *vm.VM) {
-	u := vm.NewEmptyTable()
-
-	u.SetString("char", vm.NewNativeFunc(luaUtf8Char))
-	u.SetString("codepoint", vm.NewNativeFunc(luaUtf8Codepoint))
-	u.SetString("codes", vm.NewNativeFunc(luaUtf8Codes))
-	u.SetString("len", vm.NewNativeFunc(luaUtf8Len))
-	u.SetString("offset", vm.NewNativeFunc(luaUtf8Offset))
+// utf8Library is the contents of the utf8 table.
+var utf8Library = library{
+	{"char", vm.NewNativeFunc(luaUtf8Char)},
+	{"codepoint", vm.NewNativeFunc(luaUtf8Codepoint)},
+	{"codes", vm.NewNativeFunc(luaUtf8Codes)},
+	{"len", vm.NewNativeFunc(luaUtf8Len)},
+	{"offset", vm.NewNativeFunc(luaUtf8Offset)},
 
 	// utf8.charpattern: matches exactly one UTF-8 byte sequence
 	// Range \xC2-\xFD covers lead bytes for 2-byte through 6-byte sequences,
 	// matching Lua 5.4's extended UTF-8 support.
-	u.SetString("charpattern", vm.NewString("[\x00-\x7F\xC2-\xFD][\x80-\xBF]*"))
+	{"charpattern", vm.NewString("[\x00-\x7F\xC2-\xFD][\x80-\xBF]*")},
+}
 
-	v.SetGlobal("utf8", vm.NewTable(u))
+func openUtf8(v *vm.VM) {
+	v.SetGlobal("utf8", vm.NewTable(newLibraryTable(utf8Library, 0)))
 }
 
 // utf8.char(...) — encode codepoints to UTF-8 string

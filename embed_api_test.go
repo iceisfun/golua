@@ -310,3 +310,21 @@ func TestCoroutineStackGrowth(t *testing.T) {
 			assert(coroutine.status(co) == "dead")
 		end`)
 }
+
+// VMs share the function objects of the standard library, but nothing a script
+// can change.
+func TestLibrariesArePerVM(t *testing.T) {
+	a, b := vm.New(), vm.New()
+	stdlib.Open(a)
+	stdlib.Open(b)
+	embedRun(t, a, `
+		string.len, math.floor, table.concat, print = nil, nil, nil, nil
+		string.extra, bit32.extra = 1, 1
+		getmetatable("").__add = nil
+		math.randomseed(42)`)
+	embedRun(t, b, `
+		assert(("abc"):len() == 3 and math.floor(1.5) == 1)
+		assert(table.concat{1, 2} == "12" and print)
+		assert(string.extra == nil and bit32.extra == nil)
+		assert("1" + 1 == 2)`)
+}

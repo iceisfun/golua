@@ -49,47 +49,54 @@ func float64FromRand(rv uint64) float64 {
 	return float64(r) / float64(uint64(1)<<figs)
 }
 
+// mathLibrary and mathLibraryTail are the contents of the math table before and
+// after math.random and math.randomseed, which each VM has its own of.
+var mathLibrary = library{
+	// Constants
+	{"pi", vm.NewFloat(math.Pi)},
+	{"huge", vm.NewFloat(math.Inf(1))},
+	{"maxinteger", vm.NewInt(math.MaxInt64)},
+	{"mininteger", vm.NewInt(math.MinInt64)},
+
+	// Functions
+	{"abs", vm.NewNativeFunc(mathAbs)},
+	{"acos", vm.NewNativeFunc(mathAcos)},
+	{"asin", vm.NewNativeFunc(mathAsin)},
+	{"atan", vm.NewNativeFunc(mathAtan)},
+	{"ceil", vm.NewNativeFunc(mathCeil)},
+	{"cos", vm.NewNativeFunc(mathCos)},
+	{"deg", vm.NewNativeFunc(mathDeg)},
+	{"exp", vm.NewNativeFunc(mathExp)},
+	{"floor", vm.NewNativeFunc(mathFloor)},
+	{"frexp", vm.NewNativeFunc(mathFrexp)},
+	{"fmod", vm.NewNativeFunc(mathFmod)},
+	{"ldexp", vm.NewNativeFunc(mathLdexp)},
+	{"log", vm.NewNativeFunc(mathLog)},
+	{"max", vm.NewNativeFunc(mathMax)},
+	{"min", vm.NewNativeFunc(mathMin)},
+	{"modf", vm.NewNativeFunc(mathModf)},
+	{"rad", vm.NewNativeFunc(mathRad)},
+}
+
+var mathLibraryTail = library{
+	{"sin", vm.NewNativeFunc(mathSin)},
+	{"sqrt", vm.NewNativeFunc(mathSqrt)},
+	{"tan", vm.NewNativeFunc(mathTan)},
+	{"tointeger", vm.NewNativeFunc(mathTointeger)},
+	{"type", vm.NewNativeFunc(mathType)},
+	{"ult", vm.NewNativeFunc(mathUlt)},
+}
+
 func openMath(v *vm.VM) {
-	m := vm.NewEmptyTable()
+	m := newLibraryTable(mathLibrary, 2+len(mathLibraryTail))
 
 	// Per-VM xoshiro256** random source (matches Lua 5.4 exactly)
 	rng := &xoshiro256ss{}
 	rng.seed(time.Now().UnixNano(), 0)
-	atanVal := vm.NewNativeFunc(mathAtan)
-
-	// Constants
-	m.SetString("pi", vm.NewFloat(math.Pi))
-	m.SetString("huge", vm.NewFloat(math.Inf(1)))
-	m.SetString("maxinteger", vm.NewInt(math.MaxInt64))
-	m.SetString("mininteger", vm.NewInt(math.MinInt64))
-
-	// Functions
-	m.SetString("abs", vm.NewNativeFunc(mathAbs))
-	m.SetString("acos", vm.NewNativeFunc(mathAcos))
-	m.SetString("asin", vm.NewNativeFunc(mathAsin))
-	m.SetString("atan", atanVal)
-	m.SetString("ceil", vm.NewNativeFunc(mathCeil))
-	m.SetString("cos", vm.NewNativeFunc(mathCos))
-	m.SetString("deg", vm.NewNativeFunc(mathDeg))
-	m.SetString("exp", vm.NewNativeFunc(mathExp))
-	m.SetString("floor", vm.NewNativeFunc(mathFloor))
-	m.SetString("frexp", vm.NewNativeFunc(mathFrexp))
-	m.SetString("fmod", vm.NewNativeFunc(mathFmod))
-	m.SetString("ldexp", vm.NewNativeFunc(mathLdexp))
-	m.SetString("log", vm.NewNativeFunc(mathLog))
-	m.SetString("max", vm.NewNativeFunc(mathMax))
-	m.SetString("min", vm.NewNativeFunc(mathMin))
-	m.SetString("modf", vm.NewNativeFunc(mathModf))
-	m.SetString("rad", vm.NewNativeFunc(mathRad))
 	m.SetString("random", vm.NewNativeFunc(mathRandomClosure(rng)))
 	m.SetString("randomseed", vm.NewNativeFunc(mathRandomseedClosure(rng)))
-	m.SetString("sin", vm.NewNativeFunc(mathSin))
-	m.SetString("sqrt", vm.NewNativeFunc(mathSqrt))
-	m.SetString("tan", vm.NewNativeFunc(mathTan))
-	m.SetString("tointeger", vm.NewNativeFunc(mathTointeger))
-	m.SetString("type", vm.NewNativeFunc(mathType))
-	m.SetString("ult", vm.NewNativeFunc(mathUlt))
 
+	mathLibraryTail.addTo(m)
 	v.SetGlobal("math", vm.NewTable(m))
 }
 

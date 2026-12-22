@@ -10,48 +10,52 @@ import (
 	"github.com/iceisfun/golua/v2/vm"
 )
 
+// stringLibrary is the contents of the string table.
+var stringLibrary = library{
+	{"len", vm.NewNativeFunc(stringLen)},
+	{"sub", vm.NewNativeFunc(stringSub)},
+	{"upper", vm.NewNativeFunc(stringUpper)},
+	{"lower", vm.NewNativeFunc(stringLower)},
+	{"rep", vm.NewNativeFunc(stringRep)},
+	{"reverse", vm.NewNativeFunc(stringReverse)},
+	{"byte", vm.NewNativeFunc(stringByte)},
+	{"char", vm.NewNativeFunc(stringChar)},
+	{"find", vm.NewNativeFunc(stringFind)},
+	{"format", vm.NewNativeFunc(stringFormat)},
+	{"gsub", vm.NewNativeFunc(stringGsub)},
+	{"match", vm.NewNativeFunc(stringMatch)},
+	{"gmatch", vm.NewNativeFunc(stringGmatch)},
+	{"dump", vm.NewNativeFunc(stringDump)},
+	{"pack", vm.NewNativeFunc(stringPack)},
+	{"unpack", vm.NewNativeFunc(stringUnpack)},
+	{"packsize", vm.NewNativeFunc(stringPacksize)},
+}
+
+// stringArithLibrary holds the arithmetic metamethods of strings, which coerce
+// to number. If a script sets one to nil, coercion stops for that operator, as
+// in Lua 5.4.
+var stringArithLibrary = library{
+	{vm.MetaAdd, vm.NewNativeFunc(makeStringArith("add", func(a, b float64) float64 { return a + b }, func(a, b int64) int64 { return a + b }))},
+	{vm.MetaSub, vm.NewNativeFunc(makeStringArith("sub", func(a, b float64) float64 { return a - b }, func(a, b int64) int64 { return a - b }))},
+	{vm.MetaMul, vm.NewNativeFunc(makeStringArith("mul", func(a, b float64) float64 { return a * b }, func(a, b int64) int64 { return a * b }))},
+	{vm.MetaDiv, vm.NewNativeFunc(makeStringArith("div", func(a, b float64) float64 { return a / b }, nil))},
+	{vm.MetaIDiv, vm.NewNativeFunc(makeStringArithFloorDiv())},
+	{vm.MetaMod, vm.NewNativeFunc(makeStringArithMod())},
+	{vm.MetaPow, vm.NewNativeFunc(makeStringArith("pow", func(a, b float64) float64 { return vm.PowWithSubnormalFix(a, b) }, nil))},
+	{vm.MetaUnm, vm.NewNativeFunc(stringMetaUnm)},
+}
+
 func openString(v *vm.VM) {
-	str := vm.NewEmptyTable()
-
-	str.SetString("len", vm.NewNativeFunc(stringLen))
-	str.SetString("sub", vm.NewNativeFunc(stringSub))
-	str.SetString("upper", vm.NewNativeFunc(stringUpper))
-	str.SetString("lower", vm.NewNativeFunc(stringLower))
-	str.SetString("rep", vm.NewNativeFunc(stringRep))
-	str.SetString("reverse", vm.NewNativeFunc(stringReverse))
-	str.SetString("byte", vm.NewNativeFunc(stringByte))
-	str.SetString("char", vm.NewNativeFunc(stringChar))
-	str.SetString("find", vm.NewNativeFunc(stringFind))
-	str.SetString("format", vm.NewNativeFunc(stringFormat))
-	str.SetString("gsub", vm.NewNativeFunc(stringGsub))
-	str.SetString("match", vm.NewNativeFunc(stringMatch))
-	str.SetString("gmatch", vm.NewNativeFunc(stringGmatch))
-	str.SetString("dump", vm.NewNativeFunc(stringDump))
-	str.SetString("pack", vm.NewNativeFunc(stringPack))
-	str.SetString("unpack", vm.NewNativeFunc(stringUnpack))
-	str.SetString("packsize", vm.NewNativeFunc(stringPacksize))
-
-	strLib := vm.NewTable(str)
+	strLib := vm.NewTable(newLibraryTable(stringLibrary, 0))
 	v.SetGlobal("string", strLib)
 
 	// Create a separate string metatable (distinct from the string library).
 	// Lua 5.4: getmetatable("") ~= string (they are different tables).
 	// The metatable has __index pointing to the string library and default
 	// arithmetic metamethods that perform string-to-number coercion.
-	strMeta := vm.NewEmptyTable()
+	strMeta := vm.NewTableWithSize(0, 1+len(stringArithLibrary))
 	strMeta.SetString(vm.MetaIndex, strLib)
-
-	// Lua 5.4 default string arithmetic metamethods: coerce to number.
-	// If user sets mt.__add = nil, coercion stops (matches Lua 5.4).
-	strMeta.SetString(vm.MetaAdd, vm.NewNativeFunc(makeStringArith("add", func(a, b float64) float64 { return a + b }, func(a, b int64) int64 { return a + b })))
-	strMeta.SetString(vm.MetaSub, vm.NewNativeFunc(makeStringArith("sub", func(a, b float64) float64 { return a - b }, func(a, b int64) int64 { return a - b })))
-	strMeta.SetString(vm.MetaMul, vm.NewNativeFunc(makeStringArith("mul", func(a, b float64) float64 { return a * b }, func(a, b int64) int64 { return a * b })))
-	strMeta.SetString(vm.MetaDiv, vm.NewNativeFunc(makeStringArith("div", func(a, b float64) float64 { return a / b }, nil)))
-	strMeta.SetString(vm.MetaIDiv, vm.NewNativeFunc(makeStringArithFloorDiv()))
-	strMeta.SetString(vm.MetaMod, vm.NewNativeFunc(makeStringArithMod()))
-	strMeta.SetString(vm.MetaPow, vm.NewNativeFunc(makeStringArith("pow", func(a, b float64) float64 { return vm.PowWithSubnormalFix(a, b) }, nil)))
-	strMeta.SetString(vm.MetaUnm, vm.NewNativeFunc(stringMetaUnm))
-
+	stringArithLibrary.addTo(strMeta)
 	v.SetStringMeta(strMeta)
 }
 

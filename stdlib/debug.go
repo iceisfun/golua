@@ -15,7 +15,7 @@ func openDebug(v *vm.VM) {
 	}
 
 	caps := provider.Capabilities(v.Context())
-	debug := vm.NewEmptyTable()
+	debug := vm.NewTableWithSize(0, 17)
 
 	if caps.AllowTraceback {
 		debug.SetString("traceback", vm.NewNativeFunc(luaDebugTraceback))
