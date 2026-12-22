@@ -521,16 +521,49 @@ func TestChan_VMBoundary(t *testing.T) {
 	v2.SetChanProvider(provider2)
 	stdlib.Open(v2)
 	// Wrap channel using v2 (which has provider2), but the channel belongs to provider1
-	// We need to manually create the handle for the foreign channel
-	handle := vm.NewEmptyTable()
-	handle.SetString("__chan_id", vm.NewInt(ch.ID()))
-	// Register in the global registry so extractChannel finds it
-	stdlib.WrapChannel(v2, ch)
 	v2.SetGlobal("foreign_ch", stdlib.WrapChannel(v2, ch))
 
 	_, err = v2.Run(proto)
 	if err != nil {
 		t.Fatalf("runtime error: %v", err)
+	}
+}
+
+// Each provider numbers its own channels, so a foreign channel can carry the
+// same id as a local one. The handle must still name the channel it wraps,
+// whichever of the two the VM saw last.
+func TestChan_VMBoundaryCollidingID(t *testing.T) {
+	own, foreign := vm.NewDefaultChanProvider(), vm.NewDefaultChanProvider()
+	ownCh := own.NewChannel(context.Background(), 1)
+	foreignCh := foreign.NewChannel(context.Background(), 1)
+	if ownCh.ID() != foreignCh.ID() {
+		t.Fatalf("ids differ: %d and %d", ownCh.ID(), foreignCh.ID())
+	}
+	ownCh.TrySend(vm.NewString("own"))
+
+	source := `
+		local ok, err = pcall(chan.select, foreign_ch, 0)
+		assert(not ok, "chan.select accepted a channel from another provider")
+		assert(err:find("channel from different VM", 1, true), err)
+		local idx, val = chan.select(own_ch)
+		assert(idx == 1 and val == "own", tostring(idx) .. " " .. tostring(val))
+	`
+	for _, foreignLast := range []bool{false, true} {
+		_, err := runLuaWithChan(t, source, "test_chan_colliding_id", nil, vm.Limits{}, func(v *vm.VM) {
+			v.SetChanProvider(own)
+			stdlib.Open(v)
+			if foreignLast {
+				v.SetGlobal("own_ch", stdlib.WrapChannel(v, ownCh))
+				v.SetGlobal("foreign_ch", stdlib.WrapChannel(v, foreignCh))
+			} else {
+				v.SetGlobal("foreign_ch", stdlib.WrapChannel(v, foreignCh))
+				v.SetGlobal("own_ch", stdlib.WrapChannel(v, ownCh))
+			}
+		})
+		if err != nil {
+			t.Fatalf("foreignLast=%v: %v", foreignLast, err)
+		}
+		ownCh.TrySend(vm.NewString("own"))
 	}
 }
 

@@ -2,11 +2,14 @@ package golua_test
 
 // Ownership rules for the chan module's Go-side state. A single Go process
 // routinely hosts many independent VMs, so nothing the chan module keeps may be
-// shared between two VMs: the handle metatable is per-VM, as it is in reference
-// Lua, where a library's handle metatable lives in that lua_State's registry.
+// shared between two VMs, and nothing it keeps may outlive the Lua values that
+// reach it. These tests cover both: the handle metatable is per-VM (as it is in
+// reference Lua, where a library's handle metatable lives in that lua_State's
+// registry), and a channel whose handle Lua has dropped is ordinary garbage.
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -126,5 +129,73 @@ func TestChan_ConcurrentHandleMetatableWrites(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Error(err)
+	}
+}
+
+// TestChan_SelectRejectsPlainTable checks that chan.select resolves the channel
+// through the handle it was given rather than through a process- or VM-wide
+// side table: a bare table naming a channel id is not a handle.
+func TestChan_SelectRejectsPlainTable(t *testing.T) {
+	provider := vm.NewDefaultChanProvider()
+	ch := provider.NewChannel(nil, 4)
+	ch.TrySend(vm.NewString("payload"))
+
+	v := vm.New()
+	v.SetChanProvider(provider)
+	stdlib.Open(v)
+	// The host wraps the channel for its own use but never exposes the handle.
+	_ = stdlib.WrapChannel(v, ch)
+
+	if _, err := v.Run(compileChunk(t, "plain", `
+		for id = 1, 8 do
+			local ok, err = pcall(chan.select, {__chan_id = id}, 0.01)
+			assert(not ok, "chan.select accepted a plain table for id " .. id)
+			assert(type(err) == "string" and err:find("channel expected", 1, true),
+				"unexpected error for id " .. id .. ": " .. tostring(err))
+		end
+	`)); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// The channel still holds its value: nothing consumed it.
+	if _, _, received := ch.TryRecv(); !received {
+		t.Fatal("channel was drained by the rejected selects")
+	}
+}
+
+// TestChan_DroppedChannelsAreReleased checks that the module keeps no table of
+// every channel a VM ever made: once Lua drops a handle, the channel and
+// anything still buffered in it are collectable like any other garbage.
+func TestChan_DroppedChannelsAreReleased(t *testing.T) {
+	const channels = 20000
+	proto := compileChunk(t, "churn", fmt.Sprintf(`
+		for i = 1, %d do
+			local c = chan.make(4)
+			c:try_send(("x"):rep(2000))
+			c:try_send(("y"):rep(2000))
+		end
+		return true
+	`, channels))
+
+	v := newChanVM(t)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	if _, err := v.Run(proto); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	runtime.GC()
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(v)
+
+	retained := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	// Each channel carries two 2 KiB payloads, so retaining even a tenth of
+	// them lands far above this bound while releasing them all stays near zero.
+	const limit = 16 << 20
+	if retained > limit {
+		t.Fatalf("%d dropped channels retained %d KiB, want under %d KiB",
+			channels, retained/1024, limit/1024)
 	}
 }
