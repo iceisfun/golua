@@ -52,6 +52,42 @@ func TestGoAPIResultsSurviveLaterCalls(t *testing.T) {
 	}
 }
 
+// A call without results hands the host nil, not an empty view of the VM's own
+// buffer: what a host appends to it must survive the next call.
+func TestGoAPINoResultsIsNil(t *testing.T) {
+	for _, body := range []string{
+		``,
+		`return`,
+		`return ...`,
+		`return table.sort({})`,
+		`return (function() end)()`,
+		`local c <close> = setmetatable({}, {__close = function() return 1 end}) return`,
+	} {
+		v := vm.New()
+		stdlib.Open(v)
+		embedRun(t, v, `function two() return "A", "B" end function f(...) `+body+` end`)
+		check := func(how string, res []vm.Value) {
+			t.Helper()
+			if res != nil {
+				t.Errorf("%s of %q: got %#v (cap %d), want nil", how, body, res, cap(res))
+			}
+			res = append(res, vm.NewString("host"))
+			if _, err := v.ProtectedCall(v.GetGlobal("two"), nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := res[0].AsString(); got != "host" {
+				t.Errorf("%s of %q: appended value became %q", how, body, got)
+			}
+		}
+		check("Run", embedRun(t, v, body))
+		res, err := v.ProtectedCall(v.GetGlobal("f"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check("ProtectedCall", res)
+	}
+}
+
 // A host native that calls ProtectedCall and handles the error itself is a
 // lua_pcall with no message handler: a Lua xpcall around it must neither run
 // its handler on that error nor lose its own error to it.

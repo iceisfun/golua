@@ -1942,6 +1942,9 @@ mainLoop:
 							consts = frame.closure.ConstValues()
 							continue mainLoop
 						}
+						if nResults == 0 {
+							return nil, nil
+						}
 						return results, nil
 					} else {
 						// Check for __call metamethod
@@ -2023,6 +2026,11 @@ mainLoop:
 					continue mainLoop
 				}
 
+				// Without results there is nothing to hand over: an empty slice
+				// of vm.retBuf would let a Go caller append into it.
+				if nret == 0 {
+					return nil, nil
+				}
 				// vm.call clears the registers, so the results move out of them.
 				if nret <= len(vm.retBuf) {
 					copy(vm.retBuf[:nret], results)
