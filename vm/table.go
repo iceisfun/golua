@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"math/bits"
 	"strings"
 	"unsafe"
@@ -36,7 +37,11 @@ import (
 //	(3) an entry for an integer key in 1..len(t.array) is never live: a key
 //	    lives in the array part or in the hash part, not in both. next()
 //	    therefore goes from the array part to the start of the hash part
-//	    without having to know how the traversal got there.
+//	    without having to know how the traversal got there. When the array
+//	    part shrinks, the tombstones of its indices lose their keys (see
+//	    releaseArrayIndices), so that next() still takes such an index for
+//	    a former array index. A tombstone without a key holds Nil; (1) does
+//	    not apply to it.
 //
 // Assigning to a field that exists must not move its key, neither from one part
 // to the other nor within t.keys, since Lua allows it during a traversal. Only
@@ -73,6 +78,7 @@ type Table struct {
 	iterBound int              // upper bound on keys slice for next() iteration (0 = no limit)
 	iterIdx   int32            // t.keys index of the entry next() returned last (probe hint)
 	noPromote int32            // intHash size at which array promotion was last declined
+	lowTomb   int32            // no tombstone in t.keys has a positive integer key below this; 0 = none has one
 	isThread  bool             // true if this table represents a coroutine thread
 	keysGrown bool             // t.keys has outgrown its first allocation, so its capacity is no hint (see mapHint)
 	metatable LuaTable         // per-table metatable for operator/event overrides
@@ -151,6 +157,7 @@ func (d *deadIndex) addOther(hk any) {
 // add records the tombstone for an ordered-keys entry.
 func (d *deadIndex) add(k Value) {
 	switch k.typ {
+	case typeNil: // a tombstone without a key needs no record, see has
 	case typeString:
 		d.addStr(k.asString())
 	case typeInt:
@@ -163,6 +170,8 @@ func (d *deadIndex) add(k Value) {
 // has reports whether the ordered-keys entry k is a tombstone.
 func (d *deadIndex) has(k Value) bool {
 	switch k.typ {
+	case typeNil:
+		return true
 	case typeString:
 		_, ok := d.str[k.asString()]
 		return ok
@@ -181,6 +190,7 @@ func (d *deadIndex) has(k Value) bool {
 // remove drops the tombstone record for an ordered-keys entry.
 func (d *deadIndex) remove(k Value) {
 	switch k.typ {
+	case typeNil:
 	case typeString:
 		delete(d.str, k.asString())
 	case typeInt:
@@ -707,6 +717,9 @@ func (t *Table) setIntHash(k int64, value Value) {
 			if len(t.intHash) != oldLen {
 				t.deadKeys++
 				t.markDeadInt(k)
+				if k >= 1 && k <= math.MaxInt32 && (t.lowTomb == 0 || k < int64(t.lowTomb)) {
+					t.lowTomb = int32(k)
+				}
 			}
 		}
 		return
@@ -1162,6 +1175,10 @@ func (t *Table) checkInvariants() error {
 	}
 	dead := 0
 	for i, k := range t.keys {
+		if k.IsNil() {
+			dead++
+			continue
+		}
 		for j := i + 1; j < len(t.keys); j++ {
 			if t.keys[j].RawEqual(k) {
 				return fmt.Errorf("duplicate key %v in keys slice at %d and %d", hashKey(k), i, j)
@@ -1169,6 +1186,9 @@ func (t *Table) checkInvariants() error {
 		}
 		if _, alive := t.getKeyValue(k); !alive {
 			dead++
+			if k.typ == typeInt && k.ival() >= 1 && k.ival() <= math.MaxInt32 && (t.lowTomb == 0 || k.ival() < int64(t.lowTomb)) {
+				return fmt.Errorf("lowTomb = %d, but there is a tombstone for %d", t.lowTomb, k.ival())
+			}
 		}
 	}
 	for _, k := range t.keys {
@@ -1295,7 +1315,9 @@ func (t *Table) Set(key, value Value) error {
 					if value.IsNil() {
 						t.array[idx-1] = Nil
 						// Shrink array if trailing nils
+						old := len(t.array)
 						t.shrinkArray()
+						t.releaseArrayIndices(old)
 					} else {
 						t.array[idx-1] = value
 					}
@@ -1351,7 +1373,9 @@ func (t *Table) SetInt(i int, value Value) {
 	if i >= 1 && i <= len(t.array) {
 		if value.IsNil() {
 			t.array[i-1] = Nil
+			old := len(t.array)
 			t.shrinkArray()
+			t.releaseArrayIndices(old)
 		} else {
 			t.array[i-1] = value
 		}
@@ -1444,14 +1468,57 @@ func (t *Table) growArrayForAppend() {
 
 // ShrinkArray removes trailing nils from the array part.
 func (t *Table) ShrinkArray() {
+	old := len(t.array)
 	t.shrinkArray()
+	t.releaseArrayIndices(old)
 }
 
-// shrinkArray removes trailing nils from the array part.
+// shrinkArray removes trailing nils from the array part. The caller must call
+// releaseArrayIndices next; that is separate so that both can be inlined.
 func (t *Table) shrinkArray() {
 	for len(t.array) > 0 && t.array[len(t.array)-1].IsNil() {
 		t.array = t.array[:len(t.array)-1]
 	}
+}
+
+// releaseArrayIndices completes a shrinkArray of an array part of old elements.
+//
+// t.keys may hold a tombstone for a released index: the key was deleted from
+// the hash part before the array part grew over it. A traversal at that index
+// was in the array part, so next() must continue with the first hash key. But
+// an index past the array part can be a hash key as well, and next() would
+// continue after the tombstone and skip the live keys in front of it.
+func (t *Table) releaseArrayIndices(old int) {
+	if t.lowTomb != 0 && int(t.lowTomb) <= old && len(t.array) < old {
+		t.dropIndexTombstones(old)
+	}
+}
+
+// dropIndexTombstones removes the keys from all tombstones for the indices
+// 1..n. Their slots remain, as tombstones without a key, so that no other key
+// moves. It scans t.keys once for all of these indices, and lowTomb then rules
+// out further scans until another key in that range is deleted from the hash
+// part, so popping the elements of a stack one by one stays linear.
+func (t *Table) dropIndexTombstones(n int) {
+	d := t.deadTracking()
+	low := int64(0)
+	for i, k := range t.keys {
+		if k.typ != typeInt || k.ival() < 1 || k.ival() > math.MaxInt32 {
+			continue
+		}
+		if _, alive := t.getKeyValue(k); alive {
+			continue
+		}
+		if k.ival() <= int64(n) {
+			t.keys[i] = Nil
+			if d != nil {
+				d.remove(k)
+			}
+		} else if low == 0 || k.ival() < low {
+			low = k.ival()
+		}
+	}
+	t.lowTomb = int32(low)
 }
 
 // rehashToArray moves sequential integer keys from hash to array.
@@ -1633,6 +1700,7 @@ func (t *Table) enableWeakMode(mode weakTableMode) {
 	clear(t.keys[:cap(t.keys)])
 	t.keys = nil
 	t.deadKeys = 0
+	t.lowTomb = 0
 	t.clearDeadTracking()
 
 	// Publish the weak backend and register for the global sweep atomically
