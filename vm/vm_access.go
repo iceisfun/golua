@@ -52,16 +52,31 @@ func (vm *VM) Get(idx int) Value {
 // value written here reads back through Get. Get treats everything at or above
 // top as absent, which is what keeps a native from seeing the slots a previous
 // call left behind; a slot this call has written itself is present, not stale.
+//
+// The stack grows as needed, so a native that returns many values need not
+// call EnsureStack first.
 func (vm *VM) Set(idx int, v Value) {
-	base := vm.Base()
-	if idx >= 0 {
-		vm.stack[base+idx] = v
-		if len(vm.callStack) > 0 && base+idx >= vm.top {
-			vm.top = base + idx + 1
+	n := len(vm.callStack)
+	if n > 0 && idx >= 0 {
+		// Every result of a native function comes through here.
+		i := vm.callStack[n-1].base + idx
+		if i >= len(vm.stack) {
+			vm.ensureStack(i)
 		}
-	} else {
-		vm.stack[vm.top+idx] = v
+		vm.stack[i] = v
+		if i >= vm.top {
+			vm.top = i + 1
+		}
+		return
 	}
+	if idx < 0 {
+		vm.stack[vm.top+idx] = v
+		return
+	}
+	if idx >= len(vm.stack) {
+		vm.ensureStack(idx)
+	}
+	vm.stack[idx] = v
 }
 
 // ArgCount returns the number of arguments passed to the current function.
