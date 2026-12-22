@@ -107,6 +107,7 @@ func (vm *VM) callCloseHandlers(level int, errVal Value, useMsgHandler bool) (la
 	}()
 
 	recordError := func(r interface{}) {
+		r = vm.locatePanic(r)
 		lastErr = r
 		errVal = panicErrorValue(r)
 		if useMsgHandler && vm.msgHandler.IsNil() && !vm.disarmedMsgHandler.IsNil() {
