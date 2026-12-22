@@ -50,7 +50,7 @@ var (
 )
 
 // luaVersionBanner is what -v prints, like reference lua.c's printversion.
-const luaVersionBanner = "Lua 5.5.1  Copyright (C) 1994-2026 Lua.org, PUC-Rio"
+const luaVersionBanner = "Lua 5.5.0  Copyright (C) 1994-2025 Lua.org, PUC-Rio"
 
 const cliUsage = `usage: %s [options] [script [args]]
 Available options are:

@@ -344,7 +344,7 @@ func clearLuaInit(t *testing.T) {
 
 func TestRunCLI_VersionOption(t *testing.T) {
 	out, _, code := runCLIOut(t, "", "-v")
-	if code != 0 || out != "Lua 5.5.1  Copyright (C) 1994-2026 Lua.org, PUC-Rio\n" {
+	if code != 0 || out != "Lua 5.5.0  Copyright (C) 1994-2025 Lua.org, PUC-Rio\n" {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
 }
