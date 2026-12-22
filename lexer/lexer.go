@@ -37,7 +37,7 @@ type Lexer struct {
 	input          string // full source text
 	pos            int    // current byte position in input
 	line           int    // current line number (1-based)
-	col            int    // current column number (1-based)
+	col            int    // column of the current character (1-based, in characters)
 	current        rune   // current character (eof at end)
 	curOffset      int    // byte offset of the current character
 	rawByte        bool   // true when current holds a raw byte (invalid UTF-8)
@@ -53,7 +53,7 @@ func New(source, input string, stripShebang bool) *Lexer {
 		input:  input,
 		pos:    0,
 		line:   1,
-		col:    1,
+		col:    0, // the first readChar moves to column 1
 	}
 	l.readChar()
 	// Match Lua: skip the entire first line if input starts with '#'.
@@ -81,6 +81,9 @@ func New(source, input string, stripShebang bool) *Lexer {
 // so that non-ASCII bytes in string literals pass through correctly.
 // The rawByte flag is set when the current character is a raw invalid byte.
 func (l *Lexer) readChar() {
+	if l.current != eof {
+		l.col++ // at the end of the input the column stays one past the last character
+	}
 	if l.pos >= len(l.input) {
 		l.curOffset = l.pos
 		l.current = eof
@@ -98,7 +101,6 @@ func (l *Lexer) readChar() {
 		l.rawByte = false
 	}
 	l.pos += size
-	l.col++
 }
 
 // writeCurrent writes the current character to buf. Raw bytes (invalid UTF-8)
@@ -113,7 +115,7 @@ func (l *Lexer) writeCurrent(buf *strings.Builder) {
 
 // currentPos returns the current source position (pointing at current char).
 func (l *Lexer) currentPos() token.Pos {
-	return token.Pos{Source: l.source, Offset: l.curOffset, Line: l.line, Column: l.col - 1}
+	return token.Pos{Source: l.source, Offset: l.curOffset, Line: l.line, Column: l.col}
 }
 
 // errorf creates a lexer error at the current position.
@@ -186,10 +188,10 @@ func (l *Lexer) incLine() error {
 		l.readChar() // skip \n\r or \r\n
 	}
 	l.line++
+	l.col = 1 // current already holds the first character of the new line
 	if l.line >= maxLines {
 		return l.errorf("chunk has too many lines")
 	}
-	l.col = 1
 	return nil
 }
 
@@ -294,7 +296,6 @@ func (l *Lexer) Next() (token.Token, error) {
 				l.pos = l.pos - utf8.RuneLen(ch) + 1
 				// Re-read next character so lexer state is consistent.
 				ch = rune(firstByte)
-				l.current = eof // will be set by next readChar
 				l.rawByte = false
 				// Advance to set l.current for the next token.
 				l.readChar()

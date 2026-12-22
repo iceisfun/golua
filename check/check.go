@@ -109,7 +109,7 @@ func Check(source, input string) *Result {
 		return r
 	}
 
-	d := toDiagnostic(err)
+	d := toDiagnostic(input, err)
 	r.Diagnostics = append(r.Diagnostics, d)
 
 	lines := strings.Split(input, "\n")
@@ -127,18 +127,19 @@ func Check(source, input string) *Result {
 		}
 		blankedThrough = errLine
 
-		if _, err = parser.ParsePartial(source, strings.Join(lines, "\n")); err == nil {
+		blanked := strings.Join(lines, "\n")
+		if _, err = parser.ParsePartial(source, blanked); err == nil {
 			break
 		}
-		d = toDiagnostic(err)
+		d = toDiagnostic(blanked, err)
 		r.Diagnostics = append(r.Diagnostics, d)
 	}
 	return r
 }
 
 // toDiagnostic converts a parser/lexer error into a Diagnostic, assigning a
-// stable code and a visible span.
-func toDiagnostic(err error) Diagnostic {
+// stable code and a visible span. input is the text that was parsed.
+func toDiagnostic(input string, err error) Diagnostic {
 	d := Diagnostic{Severity: Error, Message: err.Error()}
 
 	pe, ok := err.(*token.PosError)
@@ -159,7 +160,12 @@ func toDiagnostic(err error) Diagnostic {
 	// parser appends (the offending token sits at pe.Pos); otherwise fall back
 	// to a single column.
 	if pe.Pos.Column > 0 {
-		if w := nearTokenWidth(pe.Msg); w > 0 {
+		if atEnd := pe.Pos.Offset >= len(input); atEnd && pe.Pos.Column > 1 {
+			// Nothing is left to underline at the end of the source, so mark
+			// the last character before it.
+			d.StartColumn = pe.Pos.Column - 1
+			d.EndColumn = pe.Pos.Column
+		} else if w := nearTokenWidth(pe.Msg); w > 0 {
 			d.EndColumn = pe.Pos.Column + w
 		} else {
 			d.EndColumn = pe.Pos.Column + 1

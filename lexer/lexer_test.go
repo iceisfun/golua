@@ -797,3 +797,55 @@ func TestHexOverflowBitwise(t *testing.T) {
 		})
 	}
 }
+
+// Columns are 1-based on every line, count characters rather than bytes, and
+// the end of the source is one past the last character.
+func TestTokenColumns(t *testing.T) {
+	type pos struct{ line, col int }
+	cases := []struct {
+		name, input string
+		want        []pos
+	}{
+		{"first line", "a  b", []pos{{1, 1}, {1, 4}, {1, 5}}},
+		{"after LF", "a\nb c", []pos{{1, 1}, {2, 1}, {2, 3}, {2, 4}}},
+		{"after CRLF", "a\r\nb c", []pos{{1, 1}, {2, 1}, {2, 3}, {2, 4}}},
+		{"after CR", "a\rb", []pos{{1, 1}, {2, 1}, {2, 2}}},
+		{"indented", "a\n\tb", []pos{{1, 1}, {2, 2}, {2, 3}}},
+		{"empty lines", "\n\na\n", []pos{{3, 1}, {4, 1}}},
+		{"after line comment", "-- c\na", []pos{{2, 1}, {2, 2}}},
+		{"after long comment", "--[[\n]] a", []pos{{2, 4}, {2, 5}}},
+		{"after long string", "[[\nx]] a", []pos{{1, 1}, {2, 5}, {2, 6}}},
+		{"after escaped newline", "'x\\\ny' a", []pos{{1, 1}, {2, 4}, {2, 5}}},
+		{"after \\z", "'x\\z\n  y' a", []pos{{1, 1}, {2, 6}, {2, 7}}},
+		{"multi-byte characters", "a\n'\u00e9\u4e16' b", []pos{{1, 1}, {2, 1}, {2, 6}, {2, 7}}},
+		{"empty source", "", []pos{{1, 1}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			toks := mustTokenize(t, tc.input)
+			var got []pos
+			for _, tok := range toks {
+				got = append(got, pos{tok.Pos.Line, tok.Pos.Column})
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("positions = %v, want %v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("positions = %v, want %v", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// The line after a discarded shebang line starts at column 1 as well.
+func TestTokenColumnsAfterShebang(t *testing.T) {
+	tok, err := New("test", "#!/usr/bin/lua\nx", true).Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.Pos.Line != 2 || tok.Pos.Column != 1 {
+		t.Fatalf("position = %d:%d, want 2:1", tok.Pos.Line, tok.Pos.Column)
+	}
+}

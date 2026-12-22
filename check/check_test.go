@@ -196,3 +196,36 @@ func TestCheckDiagnosticMessage(t *testing.T) {
 		// This is fine — the message from PosError.Msg won't have the prefix.
 	}
 }
+
+// checkSpans reports the first diagnostic's span as {line, start, end}.
+func checkSpans(t *testing.T, cases map[string][3]int) {
+	t.Helper()
+	for input, want := range cases {
+		r := Check("test", input)
+		if len(r.Diagnostics) == 0 {
+			t.Errorf("%q: expected a diagnostic, got none", input)
+			continue
+		}
+		d := r.Diagnostics[0]
+		if got := [3]int{d.StartLineNumber, d.StartColumn, d.EndColumn}; got != want {
+			t.Errorf("%q: line, start, end = %v, want %v (%s)", input, got, want, d.Message)
+		}
+		if d.EndLineNumber != d.StartLineNumber {
+			t.Errorf("%q: span covers lines %d to %d", input, d.StartLineNumber, d.EndLineNumber)
+		}
+	}
+}
+
+func TestCheckColumns(t *testing.T) {
+	checkSpans(t, map[string][3]int{
+		"x = )":            {1, 5, 6},
+		"\nx = )":          {2, 5, 6},
+		"\n)":              {2, 1, 2},
+		"\r\n  end":        {2, 3, 6},
+		"y = 1\nx = 12abc": {2, 5, 10},
+		// The end of the source has nothing to underline: mark the last character.
+		"if true then":   {1, 12, 13},
+		"\nif true then": {2, 12, 13},
+		"if true then\n": {2, 1, 2},
+	})
+}
