@@ -571,3 +571,43 @@ return coroutine.resume(co)
 	}
 	t.Logf("abandoned %d/400 resumes", abandoned)
 }
+
+// A detached __close pass runs with an empty call stack. A native function
+// used directly as the metamethod must not look for a calling frame there.
+func TestNativeCloseMetamethodOnDetachedCoroutine(t *testing.T) {
+	v, err := runScript(t, `
+local function suspended(f)
+  local co = coroutine.create(function()
+    local x <close> = setmetatable({}, {__close = f})
+    coroutine.yield()
+  end)
+  coroutine.resume(co)
+  return co
+end
+print(coroutine.close(suspended(math.floor)))
+print(coroutine.close(suspended(type)))
+print(coroutine.close(suspended(setmetatable({}, {__call = math.abs}))))
+
+-- the same pass over a coroutine that died from an error
+local dead = coroutine.create(function()
+  local x <close> = setmetatable({}, {__close = math.floor})
+  error("first", 0)
+end)
+print(coroutine.resume(dead))
+print(coroutine.close(dead))
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expected output is that of lua5.4.8.
+	want := []string{
+		"false\tbad argument #1 to 'math.floor' (number expected, got table)",
+		"true",
+		"false\tbad argument #1 to 'math.abs' (number expected, got table)",
+		"false\tfirst",
+		"false\tbad argument #1 to 'math.floor' (number expected, got table)",
+	}
+	if got := strings.Join(v.OutputLines(), "\n"); got != strings.Join(want, "\n") {
+		t.Errorf("got:\n%s\nwant:\n%s", got, strings.Join(want, "\n"))
+	}
+}

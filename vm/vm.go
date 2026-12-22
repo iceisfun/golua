@@ -1309,7 +1309,6 @@ func (vm *VM) callMetamethod(name string, fn, arg1, arg2 Value) (Value, error) {
 	if fn.IsNativeFunc() {
 		// Save state
 		savedTop := vm.top
-		frame := &vm.callStack[len(vm.callStack)-1]
 
 		// Set up for native call at top of stack
 		nativeBase := vm.top
@@ -1340,7 +1339,6 @@ func (vm *VM) callMetamethod(name string, fn, arg1, arg2 Value) (Value, error) {
 		// Restore state
 		vm.callStack = vm.callStack[:len(vm.callStack)-1]
 		vm.top = savedTop
-		_ = frame // silence unused warning
 
 		return result, nil
 	}
