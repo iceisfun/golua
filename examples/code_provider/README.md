@@ -51,8 +51,8 @@ type LuaCodeProvider interface {
 }
 
 type LuaCallerContext struct {
-    ScriptName string // which script is requesting
-    VMID       string // optional VM identifier
+    ScriptName string // which script is requesting (see below)
+    VMID       string // set by the host with v.SetVMID
     CallDepth  int    // call stack depth
 }
 

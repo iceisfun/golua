@@ -127,18 +127,8 @@ func registerMethods(router *rpc.Router, mgr *session.Manager) {
 
 func diagnosticsFor(text string) map[string]any {
 	result := check.Check("editor", text)
-	// Monaco's IMarkerData is strictly 1-based; the parser can report column 0
-	// for end-of-input errors, so clamp every coordinate to a valid position.
-	diags := make([]check.Diagnostic, len(result.Diagnostics))
-	for i, d := range result.Diagnostics {
-		d.StartLineNumber = max(d.StartLineNumber, 1)
-		d.StartColumn = max(d.StartColumn, 1)
-		d.EndLineNumber = max(d.EndLineNumber, d.StartLineNumber)
-		d.EndColumn = max(d.EndColumn, d.StartColumn)
-		diags[i] = d
-	}
 	return map[string]any{
-		"diagnostics": diags,
+		"diagnostics": result.Diagnostics,
 	}
 }
 

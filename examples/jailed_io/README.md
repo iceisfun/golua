@@ -44,9 +44,10 @@ type LuaFile interface {
     Write(ctx context.Context, data string) error
     Seek(ctx context.Context, whence string, offset int64) (int64, error)
     Flush(ctx context.Context) error
+    SetVBuf(ctx context.Context, mode string, size int) error
     Close(ctx context.Context) error
     IsClosed(ctx context.Context) bool
-    // ... plus SetVBuf and IsStd; see vm/io_provider.go for the full interface
+    IsStd(ctx context.Context) bool
 }
 
 type LuaIoCaps struct {

@@ -80,7 +80,7 @@ val, ok, received := ch.TryRecv()
 provider := vm.NewDefaultChanProvider()
 ```
 
-All capabilities enabled. Channels use Go's native `chan` type. Each channel gets a unique auto-incrementing ID.
+All capabilities enabled. Channels use Go's native `chan` type. Each channel gets an ID that is unique within its provider and only identifies it for diagnostics.
 
 ## Security
 

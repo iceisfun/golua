@@ -79,7 +79,7 @@ See [docs/utf8.md](utf8.md) for the full analysis.
 
 ## Table Iteration Order
 
-**Difference:** `next()`/`pairs()` iteration over tables is deterministic: the array part first, then the other keys in insertion order. C Lua uses hash table order, which is deterministic but not insertion-ordered.
+**Difference:** `next()`/`pairs()` iteration over tables is deterministic: the array part first, then the other keys in insertion order, except that a key added after a removal may take the removed key's place. C Lua uses hash table order, which is deterministic but not insertion-ordered.
 
 **Rationale:** Go's `map` type has randomized iteration. GoLua uses an ordered keys slice to ensure reproducible behavior across runs. This is stricter than Lua's guarantee (Lua only promises that all keys are visited) but never breaks correct Lua programs.
 

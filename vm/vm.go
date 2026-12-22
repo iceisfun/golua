@@ -166,7 +166,7 @@ type VM struct {
 	// GC finalization queue shared between root VM and its coroutines.
 	gcQueue *gcQueue
 
-	// Per-VM state bag for stdlib packages (coroutine registry, channel registry, etc.).
+	// Per-VM state bag for stdlib packages (coroutine registry, channel metatable, etc.).
 	// Shared between root VM and its coroutines via pointer/reference.
 	internalState map[string]any
 	internalMu    *sync.Mutex
