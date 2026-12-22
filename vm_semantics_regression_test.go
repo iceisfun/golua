@@ -228,3 +228,28 @@ return probe(setmetatable({}, mt))
 		}
 	}
 }
+
+// rawset into a weak-key table must keep the entry of a live key even when the
+// key was allocated at the address of a collected key still in the table.
+func TestRawsetWeakKeyReusedAddress(t *testing.T) {
+	got := runLuaCapture(t, `
+local w = setmetatable({}, {__mode = "k"})
+local lost, keep = 0, {}
+for i = 1, 100000 do
+  local k = {}
+  rawset(w, k, i)
+  if rawget(w, k) ~= i then lost = lost + 1 end
+  if i % 100 == 0 then keep[k] = i end
+  if i % 10000 == 0 then collectgarbage("step") end
+end
+print("lost at once", lost)
+lost = 0
+for k, i in pairs(keep) do
+  if rawget(w, k) ~= i then lost = lost + 1 end
+end
+print("lost later", lost)
+`)
+	if want := "lost at once\t0\nlost later\t0"; got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
