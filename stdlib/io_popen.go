@@ -47,12 +47,15 @@ func makeIoPopen(provider vm.LuaProcessProvider) vm.NativeFunc {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		opts := vm.ProcessOptions{}
+		// The streams popen does not pipe are the host's, as in C.
+		opts := vm.ProcessOptions{InheritStderr: true}
 		if mode[0] == 'r' {
 			opts.Stdout = true
 			opts.OutputLimit = popenOutputLimit
+			opts.InheritStdin = true
 		} else {
 			opts.Stdin = true
+			opts.InheritStdout = true
 		}
 		proc, err := provider.Spawn(ctx, "sh", []string{"-c", cmd}, opts)
 		if err != nil {

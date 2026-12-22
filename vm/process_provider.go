@@ -38,6 +38,18 @@ type ProcessOptions struct {
 	// MergeStderr routes stderr into stdout instead of exposing a separate stream.
 	MergeStderr bool
 
+	// InheritStdin connects the child's stdin to the host process's stdin when
+	// Stdin is false. InheritStdout and InheritStderr do the same for output
+	// streams that are not captured. A stream that is neither piped nor
+	// inherited is connected to the null device.
+	//
+	// io.popen sets these for the streams it does not pipe, as C popen leaves
+	// them; the exec module never does. A host that does not want children of
+	// io.popen to share its streams can wrap Spawn and clear them.
+	InheritStdin  bool
+	InheritStdout bool
+	InheritStderr bool
+
 	// OutputLimit bounds how many captured bytes are held per stream ahead of
 	// the reader. Once that much is unread the child is left to block on its
 	// full pipe. Wait and WaitTimeout lift the bound, so waiting for a process
@@ -120,9 +132,31 @@ func (p *DefaultProcessProvider) Spawn(ctx context.Context, cmd string, args []s
 		doneCh: make(chan struct{}),
 	}
 
+	inheritsTerminal := false
+	inherit := func(want, piped bool, f *os.File) bool {
+		if !want || piped {
+			return false
+		}
+		inheritsTerminal = inheritsTerminal || isTerminal(f)
+		return true
+	}
+	if inherit(opts.InheritStdin, opts.Stdin, os.Stdin) {
+		c.Stdin = os.Stdin
+	}
+	if inherit(opts.InheritStdout, opts.Stdout, os.Stdout) {
+		c.Stdout = os.Stdout
+	}
+	if inherit(opts.InheritStderr, opts.Stderr || opts.MergeStderr, os.Stderr) {
+		c.Stderr = os.Stderr
+	}
+
 	// Use a process group so that context cancellation kills the entire
-	// process tree (e.g., sh -c "sleep 60" kills both sh and sleep).
-	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// process tree (e.g., sh -c "sleep 60" kills both sh and sleep). A child on
+	// the host's terminal has to stay in the host's group instead: from a
+	// background group it would be stopped as soon as it read the terminal, and
+	// an interrupt typed there would not reach it.
+	proc.ownGroup = !inheritsTerminal
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: proc.ownGroup}
 	c.Cancel = proc.terminate
 	// If the process group doesn't exit promptly after being killed,
 	// force-close the I/O pipes so drain goroutines unblock.
@@ -308,6 +342,12 @@ func (pb *pipeBuffer) lift() {
 	pb.cond.Broadcast()
 }
 
+// stop closes the read end but keeps what was already read available.
+func (pb *pipeBuffer) stop() {
+	pb.lift()
+	pb.reader.Close()
+}
+
 // discardRest drops buffered and future data while still draining the pipe.
 func (pb *pipeBuffer) discardRest() {
 	pb.mu.Lock()
@@ -399,6 +439,7 @@ func extractResult(err error) ProcessResult {
 // defaultProcess implements LuaProcess backed by os/exec.
 type defaultProcess struct {
 	cmd              *exec.Cmd
+	ownGroup         bool // the child leads its own process group
 	ctx              context.Context
 	stdin            io.WriteCloser
 	stdoutPipe       *pipeBuffer
@@ -471,11 +512,18 @@ func (p *defaultProcess) Kill() error {
 	return p.terminate()
 }
 
-// terminate kills the process with its whole group.
+// terminate kills the process, with its whole group when it has its own.
 func (p *defaultProcess) terminate() error {
-	err := syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
-	// Nobody may be left to read a bounded stream; let it reach EOF.
-	p.eachOutput((*pipeBuffer).lift)
+	if p.ownGroup {
+		err := syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+		// Nobody may be left to read a bounded stream; let it reach EOF.
+		p.eachOutput((*pipeBuffer).lift)
+		return err
+	}
+	err := p.cmd.Process.Kill()
+	// Descendants survive in the host's group and may hold the pipes open, so
+	// waiting for EOF could take as long as they live.
+	p.eachOutput((*pipeBuffer).stop)
 	return err
 }
 
@@ -503,6 +551,17 @@ func (p *defaultProcess) Release() {
 		p.stdin.Close()
 	}
 	p.eachOutput((*pipeBuffer).discardRest)
+}
+
+// isTerminal reports whether f looks like a terminal: a character device other
+// than the null device.
+func isTerminal(f *os.File) bool {
+	info, err := f.Stat()
+	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	null, err := os.Stat(os.DevNull)
+	return err != nil || !os.SameFile(info, null)
 }
 
 func (p *defaultProcess) ReadStderr(buf []byte) (int, error) {

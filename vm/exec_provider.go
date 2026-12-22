@@ -19,6 +19,27 @@ type LuaExecProvider interface {
 	Execute(ctx context.Context, command string) (ok bool, exitType string, exitCode int)
 }
 
+type hostStdinKey struct{}
+
+// WithHostStdin returns a context that asks a LuaExecProvider to connect the
+// command's stdin to the host process's stdin. os.execute passes such a context
+// to Execute, as C system() leaves stdin inherited. A provider that wraps
+// another one can refuse the request by passing on WithoutHostStdin(ctx).
+func WithHostStdin(ctx context.Context) context.Context {
+	return context.WithValue(ctx, hostStdinKey{}, true)
+}
+
+// WithoutHostStdin returns a context that withdraws a WithHostStdin request.
+func WithoutHostStdin(ctx context.Context) context.Context {
+	return context.WithValue(ctx, hostStdinKey{}, false)
+}
+
+// HostStdinRequested reports whether ctx carries a WithHostStdin request.
+func HostStdinRequested(ctx context.Context) bool {
+	want, _ := ctx.Value(hostStdinKey{}).(bool)
+	return want
+}
+
 // DefaultExecProvider implements LuaExecProvider using os/exec.
 // Commands are run via "sh -c <command>".
 type DefaultExecProvider struct{}
@@ -28,13 +49,17 @@ func NewDefaultExecProvider() *DefaultExecProvider {
 	return &DefaultExecProvider{}
 }
 
-// Execute runs a command via sh -c.
+// Execute runs a command via sh -c with the host's stdout and stderr. Its stdin
+// is the host's when ctx asks for that (see WithHostStdin), else the null device.
 func (p *DefaultExecProvider) Execute(ctx context.Context, command string) (bool, string, int) {
 	if command == "" {
 		return true, "exit", 0
 	}
 
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	if HostStdinRequested(ctx) {
+		cmd.Stdin = os.Stdin
+	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	err := cmd.Run()

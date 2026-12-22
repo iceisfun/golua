@@ -261,12 +261,30 @@ type ProcessOptions struct {
     Stderr      bool               // capture stderr
     MergeStderr bool               // merge stderr into stdout
 
-    OutputLimit int                // unread bytes to hold before the child blocks; 0 = no bound
+    InheritStdin  bool             // use the host's stdin when Stdin is false
+    InheritStdout bool             // use the host's stdout when Stdout is false
+    InheritStderr bool             // use the host's stderr when Stderr is false
+    OutputLimit   int              // unread bytes to hold before the child blocks; 0 = no bound
 }
 ```
 
-The `exec` module leaves `OutputLimit` unset. `io.popen`, which uses the same
-provider, sets it for the output it reads.
+The `exec` module leaves the last four unset. `io.popen`, which uses the same
+provider, sets the `Inherit` fields for the streams it does not pipe, as C
+`popen` does, and an `OutputLimit` for the one it reads. To keep `io.popen`
+children off the host's streams, wrap the provider and clear those fields:
+
+```go
+type detached struct{ vm.LuaProcessProvider }
+
+func (d detached) Spawn(ctx context.Context, cmd string, args []string, opts vm.ProcessOptions) (vm.LuaProcess, error) {
+    opts.InheritStdin, opts.InheritStdout, opts.InheritStderr = false, false, false
+    return d.LuaProcessProvider.Spawn(ctx, cmd, args, opts)
+}
+```
+
+`DefaultProcessProvider` starts each child in its own process group, so that
+killing it also kills its descendants. The exception is a child that inherits a
+terminal, which stays in the host's group to be able to use it.
 
 ### LuaProcessLifecycle
 
@@ -289,7 +307,7 @@ calls.
 | Feature           | os.execute              | exec module              |
 |-------------------|------------------------|--------------------------|
 | Output capture    | No                     | Yes (stdout + stderr)    |
-| Stdin interaction | No                     | Yes                      |
+| Stdin interaction | No (host stdin)        | Yes                      |
 | Streaming         | No                     | Yes (readlines iterator) |
 | Timed wait        | No                     | Yes (wait with timeout)  |
 | Process control   | No                     | Yes (kill, is_complete)  |

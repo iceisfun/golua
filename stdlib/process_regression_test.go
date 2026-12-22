@@ -1,6 +1,9 @@
 package stdlib_test
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -139,6 +142,73 @@ func TestSpawnWaitBeforeReading(t *testing.T) {
 		local n, last = 0
 		for l in p:readlines() do n = n + 1; last = l end
 		return code, n, last, p:stderr()`, "0 100000 100000 1")
+}
+
+// swapStdio points the host's standard streams at files for one test and
+// returns a function reading back what was written to stdout and stderr.
+func swapStdio(t *testing.T, input string) func() (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "in")
+	if err := os.WriteFile(inPath, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in, err := os.Open(inPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Create(filepath.Join(dir, "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	errf, err := os.Create(filepath.Join(dir, "err"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldIn, oldOut, oldErr := os.Stdin, os.Stdout, os.Stderr
+	os.Stdin, os.Stdout, os.Stderr = in, out, errf
+	t.Cleanup(func() {
+		os.Stdin, os.Stdout, os.Stderr = oldIn, oldOut, oldErr
+		in.Close()
+		out.Close()
+		errf.Close()
+	})
+	return func() (string, string) {
+		o, _ := os.ReadFile(out.Name())
+		e, _ := os.ReadFile(errf.Name())
+		return string(o), string(e)
+	}
+}
+
+func TestPopenAndExecuteInheritHostStreams(t *testing.T) {
+	output := swapStdio(t, "one\ntwo\n")
+	// dash reads its input byte by byte, leaving the rest to the next command.
+	expectProcessLua(t, `
+		local w = io.popen("cat", "w")
+		w:write("through cat\n")
+		w:close()
+		local r = io.popen("read x; echo $x; echo oops >&2")
+		local got = r:read("l")
+		r:close()
+		os.execute("cat")
+		return got`, "one")
+	stdout, stderr := output()
+	if stdout != "through cat\ntwo\n" || stderr != "oops\n" {
+		t.Errorf("stdout %q, stderr %q", stdout, stderr)
+	}
+}
+
+func TestHostStreamsAreNotInheritedUnasked(t *testing.T) {
+	output := swapStdio(t, "secret\n")
+	expectProcessLua(t, `
+		local r = exec.run("sh", "-c", "cat; echo e >&2")
+		return "[" .. r.stdout .. "]", r.stderr == "e\n"`, "[] true")
+	if ok, _, _ := vm.NewDefaultExecProvider().Execute(context.Background(), "cat"); !ok {
+		t.Error("cat failed")
+	}
+	if stdout, stderr := output(); stdout != "" || stderr != "" {
+		t.Errorf("stdout %q, stderr %q", stdout, stderr)
+	}
 }
 
 func TestLineIteratorsKeepHandleAlive(t *testing.T) {
