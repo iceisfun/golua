@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -817,7 +818,11 @@ func fileLines(v *vm.VM) int {
 		callerArgError(v, maxArgLine+2, "lines", "too many arguments")
 	}
 
+	self := v.Get(1)
 	v.Set(0, vm.NewNativeFunc(func(v *vm.VM) int {
+		// The iterator keeps the handle alive, or its __gc could close the
+		// file in the middle of a loop that holds no other reference to it.
+		defer runtime.KeepAlive(self)
 		ctx := v.Context()
 		// Reference C Lua's io_readline iterator emits this specific
 		// wording when the underlying file has been closed since the
