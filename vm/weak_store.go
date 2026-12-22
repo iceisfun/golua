@@ -148,6 +148,11 @@ func (ws *weakStore) set(key, value Value) error {
 			// Revive dead entry.
 			e.alive = true
 			ws.dead--
+		} else if !e.keyRef.isZero() && !e.keyRef.alive() {
+			// The entry belongs to a collected key that no sweep has
+			// removed yet, and key was allocated at the same address.
+			// The entry is now key's, so it must track key.
+			ws.setEntryKey(e, key)
 		}
 		ws.setEntryValue(e, value)
 		return nil
