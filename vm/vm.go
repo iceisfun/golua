@@ -921,6 +921,12 @@ func NewCoroutineVM(parent *VM, yieldCh, resumeCh chan []Value, coID int) *VM {
 		internalMu:      parent.internalMu,
 	}
 	co.InheritControls(parent)
+	// Termination is one-way and covers everything the terminated VM goes on to
+	// create: a <close> handler that is told to unwind must not leave a coroutine
+	// behind that is still free to run.
+	if parent.terminated.Load() {
+		co.terminated.Store(true)
+	}
 	return co
 }
 
@@ -931,9 +937,14 @@ func NewCoroutineVM(parent *VM, yieldCh, resumeCh chan []Value, coID int) *VM {
 // different context or limits in between. Any context or limits set directly on
 // the coroutine's VM are replaced.
 //
-// Termination is inherited too. It is one-way and covers everything the
-// terminated VM goes on to run: a coroutine created or resumed by a VM that has
-// already been withdrawn (in a <close> handler, say) must not outlive it.
+// It also hands over the instruction budget the two VMs share: what from has
+// executed so far is published, and vm adopts the family's total. Otherwise a
+// count left over from before a ResetInstructionCount would be held against the
+// limit inherited now.
+//
+// Termination is not among them, since it cannot be taken back: a coroutine
+// inherits it at creation only. A coroutine implementation that wants a
+// terminated VM to stop older coroutines it goes on to run has to Terminate them.
 //
 // The call depth is counted from where from stands now, if that is shallower
 // than where the coroutine was created. A from that is running a message handler
@@ -944,15 +955,14 @@ func NewCoroutineVM(parent *VM, yieldCh, resumeCh chan []Value, coID int) *VM {
 // Call it only while no goroutine is running vm, from the goroutine that owns
 // from, and with a happens-before edge to the goroutine that will run vm.
 func (vm *VM) InheritControls(from *VM) {
+	from.SyncInstructionBudget()
 	vm.ctx = from.ctx
 	vm.limits = from.limits
+	vm.SyncInstructionBudget()
 	vm.callDepthBase = min(vm.callDepthBase, from.callDepthBase+len(from.callStack))
 	vm.msgHandlerDepth = 0
 	if limit := vm.maxCallDepth(); limit > 0 && from.msgHandlerDepth > limit {
 		vm.msgHandlerDepth = from.msgHandlerDepth
-	}
-	if from.terminated.Load() {
-		vm.terminated.Store(true)
 	}
 }
 
