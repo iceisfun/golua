@@ -1531,7 +1531,7 @@ const metaArgsInline = 4
 func (vm *VM) callMetamethod(name string, fn, arg1, arg2 Value) (Value, error) {
 	var buf [metaArgsInline]Value
 	buf[0], buf[1] = arg1, arg2
-	return vm.callMetamethodN(name, fn, buf[:2], 1)
+	return vm.callMetamethodN(name, fn, buf[:2])
 }
 
 // callMetamethod3 calls a metamethod with 3 arguments.
@@ -1539,7 +1539,7 @@ func (vm *VM) callMetamethod(name string, fn, arg1, arg2 Value) (Value, error) {
 func (vm *VM) callMetamethod3(name string, fn, arg1, arg2, arg3 Value) (Value, error) {
 	var buf [metaArgsInline]Value
 	buf[0], buf[1], buf[2] = arg1, arg2, arg3
-	return vm.callMetamethodN(name, fn, buf[:3], 0)
+	return vm.callMetamethodN(name, fn, buf[:3])
 }
 
 // callMetamethodArgs invokes a metamethod with an explicit argument list
@@ -1553,12 +1553,12 @@ func (vm *VM) callMetamethodArgs(name string, fn, arg1 Value, extra ...Value) (V
 		var buf [metaArgsInline]Value
 		buf[0] = arg1
 		copy(buf[1:], extra)
-		return vm.callMetamethodN(name, fn, buf[:nargs], 1)
+		return vm.callMetamethodN(name, fn, buf[:nargs])
 	}
 	args := make([]Value, 0, nargs)
 	args = append(args, arg1)
 	args = append(args, extra...)
-	return vm.callMetamethodN(name, fn, args, 1)
+	return vm.callMetamethodN(name, fn, args)
 }
 
 // callMetamethodN is the shared body behind the callMetamethod* wrappers. It
@@ -1566,7 +1566,7 @@ func (vm *VM) callMetamethodArgs(name string, fn, arg1 Value, extra ...Value) (V
 // native path writes them into the native frame, and callValue rebuilds the
 // list to prepend self. That lets the wrappers pass a Go-stack buffer and keeps
 // metamethod dispatch allocation-free.
-func (vm *VM) callMetamethodN(name string, fn Value, args []Value, nResults int) (Value, error) {
+func (vm *VM) callMetamethodN(name string, fn Value, args []Value) (Value, error) {
 	vm.metaCallDepth++
 	defer func() { vm.metaCallDepth-- }()
 

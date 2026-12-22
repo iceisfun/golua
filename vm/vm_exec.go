@@ -904,6 +904,11 @@ mainLoop:
 					pc++
 					continue
 				}
+				if f1, f2, ok := asFloats(v1, v2); ok {
+					regs[inst.A()].setFloatBits(math.Float64bits(f1 + f2))
+					pc++
+					continue
+				}
 				if err := vm.arithKInst(frame, inst, consts, code); err != nil {
 					return nil, err
 				}
@@ -917,6 +922,11 @@ mainLoop:
 				}
 				if v1.typ == typeFloat && v2.typ == typeFloat {
 					regs[inst.A()].setFloatBits(math.Float64bits(v1.fval() - v2.fval()))
+					pc++
+					continue
+				}
+				if f1, f2, ok := asFloats(v1, v2); ok {
+					regs[inst.A()].setFloatBits(math.Float64bits(f1 - f2))
 					pc++
 					continue
 				}
@@ -936,6 +946,11 @@ mainLoop:
 					pc++
 					continue
 				}
+				if f1, f2, ok := asFloats(v1, v2); ok {
+					regs[inst.A()].setFloatBits(math.Float64bits(f1 * f2))
+					pc++
+					continue
+				}
 				if err := vm.arithKInst(frame, inst, consts, code); err != nil {
 					return nil, err
 				}
@@ -945,6 +960,11 @@ mainLoop:
 				if v1.typ == typeFloat && v2.typ == typeFloat {
 					regs[inst.A()].setFloatBits(math.Float64bits(v1.fval() / v2.fval()))
 					pc++ // skip the MMBINK, as reference does on success
+					continue
+				}
+				if f1, f2, ok := asFloats(v1, v2); ok {
+					regs[inst.A()].setFloatBits(math.Float64bits(f1 / f2))
+					pc++
 					continue
 				}
 				if err := vm.arithKInst(frame, inst, consts, code); err != nil {
@@ -1046,6 +1066,11 @@ mainLoop:
 					pc++
 					continue
 				}
+				if f1, f2, ok := asFloats(v1, v2); ok {
+					regs[inst.A()].setFloatBits(math.Float64bits(f1 + f2))
+					pc++
+					continue
+				}
 				if err := vm.arithInst(frame, inst); err != nil {
 					return nil, err
 				}
@@ -1059,6 +1084,11 @@ mainLoop:
 				}
 				if v1.typ == typeFloat && v2.typ == typeFloat {
 					regs[inst.A()].setFloatBits(math.Float64bits(v1.fval() - v2.fval()))
+					pc++
+					continue
+				}
+				if f1, f2, ok := asFloats(v1, v2); ok {
+					regs[inst.A()].setFloatBits(math.Float64bits(f1 - f2))
 					pc++
 					continue
 				}
@@ -1078,6 +1108,11 @@ mainLoop:
 					pc++
 					continue
 				}
+				if f1, f2, ok := asFloats(v1, v2); ok {
+					regs[inst.A()].setFloatBits(math.Float64bits(f1 * f2))
+					pc++
+					continue
+				}
 				if err := vm.arithInst(frame, inst); err != nil {
 					return nil, err
 				}
@@ -1087,6 +1122,11 @@ mainLoop:
 				if v1.typ == typeFloat && v2.typ == typeFloat {
 					regs[inst.A()].setFloatBits(math.Float64bits(v1.fval() / v2.fval()))
 					pc++ // skip the MMBIN, as reference does on success
+					continue
+				}
+				if f1, f2, ok := asFloats(v1, v2); ok {
+					regs[inst.A()].setFloatBits(math.Float64bits(f1 / f2))
+					pc++
 					continue
 				}
 				if err := vm.arithInst(frame, inst); err != nil {
@@ -1616,9 +1656,14 @@ mainLoop:
 					// An open call (b == 0) can leave arguments above the caller's
 					// frame top, so the source and destination ranges may overlap;
 					// copy() has memmove semantics, so that is safe.
-					copy(vm.stack[newBase:newBase+nCopy], vm.stack[frame.base+a+1:frame.base+a+1+nCopy])
-					for i := nCopy; i < numParams; i++ {
-						vm.stack[newBase+i] = Nil
+					params := vm.stack[newBase : newBase+numParams]
+					if nCopy == 1 {
+						params[0] = vm.stack[frame.base+a+1]
+					} else {
+						copy(params[:nCopy], vm.stack[frame.base+a+1:])
+					}
+					for i := nCopy; i < len(params); i++ {
+						params[i] = Value{}
 					}
 					vm.pushFrame().enterLua(cl, newBase, &vm.pending)
 					vm.top = newBase + calleeProto.MaxStack
@@ -2742,8 +2787,8 @@ func (vm *VM) popInLoopFrame(results []Value) {
 	// not removable overhead: Go's GC traces the whole stack slice, so stale
 	// registers would pin otherwise-dead objects.
 	end := min(calleeEnd-dst, len(regs))
-	for i := nWanted; i < end; i++ {
-		regs[i] = Value{}
+	if nWanted < end {
+		clear(regs[nWanted:end])
 	}
 	// If a debug hook was enabled while the callee ran (it cannot have been
 	// active when the fast path was taken), reproduce rethook's "set 'oldpc'".
@@ -2874,8 +2919,8 @@ dispatch:
 			// Clear dead registers above the result area so Go's GC does not
 			// retain values referenced only by stale temporaries.
 			dead := vm.stack[:min(frameTop, len(vm.stack))]
-			for i := frame.base + a + nWanted; i < len(dead); i++ {
-				dead[i] = Value{}
+			if first := frame.base + a + nWanted; first < len(dead) {
+				clear(dead[first:])
 			}
 			return nil
 		}
