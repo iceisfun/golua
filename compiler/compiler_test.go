@@ -1,6 +1,8 @@
 package compiler
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -349,6 +351,31 @@ func TestTableConstructorEmpty(t *testing.T) {
 	p := compile(t, "local t = {}")
 	if !hasOp(p, OP_NEWTABLE) {
 		t.Error("expected NEWTABLE")
+	}
+}
+
+// NEWTABLE's vB is luaO_ceillog2(n)+1: rounding down instead leaves the
+// reference VM with a table too small for the constructor.
+func TestTableConstructorHashSize(t *testing.T) {
+	// The operands luac 5.5.0 writes for n record fields.
+	for n, want := range map[int]int{0: 0, 1: 1, 2: 2, 3: 3, 4: 3, 5: 4, 6: 4, 7: 4, 8: 4, 9: 5, 16: 5, 17: 6} {
+		var src strings.Builder
+		src.WriteString("local t = {10, 20")
+		for i := range n {
+			fmt.Fprintf(&src, ", k%d = 1", i)
+		}
+		src.WriteString("}")
+		p := compile(t, src.String())
+		i := slices.IndexFunc(p.Code, func(inst Instruction) bool { return inst.OpCode() == OP_NEWTABLE })
+		if i < 0 {
+			t.Fatalf("%d fields: no NEWTABLE", n)
+		}
+		if got := p.Code[i].VB(); got != want {
+			t.Errorf("%d fields: hash size operand %d, want %d", n, got, want)
+		}
+		if got := p.Code[i].VC(); got != 2 {
+			t.Errorf("%d fields: array size operand %d, want 2", n, got)
+		}
 	}
 }
 

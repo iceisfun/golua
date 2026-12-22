@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"math/bits"
 	"sort"
 	"strings"
 
@@ -1553,15 +1554,8 @@ func isMultiRet(e ast.Expr) bool {
 	return false
 }
 
-// intLog2 returns floor(log2(x)), used for NEWTABLE hash size hints.
-func intLog2(x int) int {
-	if x <= 0 {
-		return 0
-	}
-	n := 0
-	for x > 1 {
-		x >>= 1
-		n++
-	}
-	return n
+// ceilLog2 returns ceil(log2(x)) for x > 0. NEWTABLE holds the size of the hash
+// part as ceilLog2(n)+1, or 0 for none, and allocates 2^ceilLog2(n) slots.
+func ceilLog2(x int) int {
+	return bits.Len(uint(x - 1))
 }

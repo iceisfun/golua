@@ -2082,7 +2082,7 @@ func (c *compiler) compileTableConstructor(e *ast.TableConstructor, reg int) {
 	// NEWTABLE with size hints
 	hashLog := 0
 	if nHash > 0 {
-		hashLog = intLog2(nHash) + 1
+		hashLog = ceilLog2(nHash) + 1
 	}
 	// Use IvABC format: vB (6 bits) = hash log, vC (10 bits) = array size
 	vB := hashLog
