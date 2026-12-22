@@ -34,8 +34,18 @@ func (c *compiler) compileIfStmt(s *ast.IfStmt) {
 
 	var exitJumps []int
 	branch := func(cond ast.Expr, thenLine int, then *ast.Block, last bool) {
+		onlyBreak := isOnlyBreak(then)
+		var constOperand ast.Expr
+		if onlyBreak {
+			// A constant that always takes the break is still loaded and tested
+			// in reference Lua. The load also keeps the jumps that lead here
+			// from being threaded past the line of this break.
+			constOperand = c.lastOperandTrue(cond)
+			fs.loadedConst = constOperand
+		}
 		falseJumps := c.compileCond(cond, thenLine) // past the then-block
-		if n := len(falseJumps); n > 0 && isOnlyBreak(then) && !c.lastOperandTrue(cond) {
+		fs.loadedConst = nil
+		if n := len(falseJumps); n > 0 && onlyBreak && constOperand == nil {
 			// Reference Lua makes the break itself the conditional jump, so a
 			// false condition falls through to the next statement. If that is a
 			// jump too, it must run for a line hook to report its line. The
@@ -79,9 +89,10 @@ func isOnlyBreak(b *ast.Block) bool {
 	return ok
 }
 
-// lastOperandTrue reports whether the last and/or operand of a condition is a
-// constant that lets the condition hold, for which condJumps emits no test.
-func (c *compiler) lastOperandTrue(cond ast.Expr) bool {
+// lastOperandTrue returns the last and/or operand of a condition if it is a
+// constant that lets the condition hold, for which condJumps emits no test, and
+// nil otherwise.
+func (c *compiler) lastOperandTrue(cond ast.Expr) ast.Expr {
 	want := true
 	for {
 		switch e := unparen(cond).(type) {
@@ -96,8 +107,11 @@ func (c *compiler) lastOperandTrue(cond ast.Expr) bool {
 				continue
 			}
 		}
-		truthy, isConst := c.constTruth(unparen(cond))
-		return isConst && truthy == want
+		cond = unparen(cond)
+		if truthy, isConst := c.constTruth(cond); isConst && truthy == want {
+			return cond
+		}
+		return nil
 	}
 }
 
@@ -187,6 +201,11 @@ func (c *compiler) condJumps(cond ast.Expr, when bool, line int, nots, jumps []i
 
 	// A constant that can never take the jump needs no test.
 	if truthy, isConst := c.constTruth(cond); isConst && truthy != when {
+		if cond == fs.loadedConst {
+			reg := fs.reserveReg()
+			fs.emit(ABC(OP_LOADTRUE, reg, 0, 0, 0), line)
+			fs.freeReg = reg
+		}
 		return jumps
 	}
 

@@ -293,6 +293,10 @@ type funcState struct {
 	// unthreaded lists, in ascending order, the jumps threadJumps leaves alone
 	// (see compileIfStmt).
 	unthreaded []int
+
+	// loadedConst is the constant operand of the condition being compiled that
+	// is loaded although it needs no test, or nil (see compileIfStmt).
+	loadedConst ast.Expr
 }
 
 // ---------------------------------------------------------------------------
