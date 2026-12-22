@@ -24,7 +24,9 @@ type LuaLoaderCaps struct {
 // Implementations control what Lua source code is available and from where,
 // enabling secure embedding without granting filesystem access.
 //
-// The VM calls LoadChunk when Lua code invokes load(), loadfile(), or dofile().
+// The VM calls LoadChunk when Lua code invokes loadfile(), dofile() or
+// package.searchpath(), or requires a module that is not preloaded. load() does
+// not use it.
 // Returning an error prevents loading; the error message is propagated to Lua.
 type LuaCodeProvider interface {
 	// LoadChunk resolves a Lua chunk and returns its source code.
