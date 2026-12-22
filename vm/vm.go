@@ -141,8 +141,8 @@ type VM struct {
 	inMsgHandler int
 
 	// msgHandlerDepth, when > 0, replaces the call depth limit while a message
-	// handler runs. It is kept out of limits so that a coroutine the handler
-	// creates or resumes does not inherit it.
+	// handler runs. It is kept out of limits so that it ends with the handler
+	// even for a coroutine that outlives it (see InheritControls).
 	msgHandlerDepth int
 
 	// Execution control
@@ -1076,11 +1076,22 @@ func NewCoroutineVM(parent *VM, yieldCh, resumeCh chan []Value, coID int) *VM {
 // terminated VM goes on to run: a coroutine created or resumed by a VM that has
 // already been withdrawn (in a <close> handler, say) must not outlive it.
 //
+// The call depth is counted from where from stands now, if that is shallower
+// than where the coroutine was created. A from that is running a message handler
+// above the configured limit, as after a stack overflow, lends the coroutine its
+// raised limit until control is handed over again; without it the coroutine
+// would be over the limit before its first call.
+//
 // Call it only while no goroutine is running vm, from the goroutine that owns
 // from, and with a happens-before edge to the goroutine that will run vm.
 func (vm *VM) InheritControls(from *VM) {
 	vm.ctx = from.ctx
 	vm.limits = from.limits
+	vm.callDepthBase = min(vm.callDepthBase, from.callDepthBase+len(from.callStack))
+	vm.msgHandlerDepth = 0
+	if limit := vm.maxCallDepth(); limit > 0 && from.msgHandlerDepth > limit {
+		vm.msgHandlerDepth = from.msgHandlerDepth
+	}
 	if from.terminated.Load() {
 		vm.terminated.Store(true)
 	}

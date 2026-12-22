@@ -366,3 +366,81 @@ func TestVMCloseRunsHandlersAfterCancelledRequest(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A message handler running at or above the depth limit, as after a stack
+// overflow, can still use coroutines, new or old.
+func TestCoroutineInStackOverflowHandler(t *testing.T) {
+	for _, depth := range []int{0, 200} {
+		t.Run("MaxCallDepth="+itoa(depth), func(t *testing.T) {
+			v, run := reuseVM(t)
+			v.SetLimits(vm.Limits{MaxCallDepth: depth})
+			if _, err := run(`
+				local function inf(n) return 1 + inf(n + 1) end
+				local function check(want, handler)
+					local ok, got = xpcall(inf, handler, 1)
+					assert(ok == false and got == want, got)
+				end
+				check("handled", function() return coroutine.wrap(function() return "handled" end)() end)
+				check("123", function()
+					local t = {}
+					for w in coroutine.wrap(function()
+						for i = 1, 3 do coroutine.yield(tostring(i)) end
+					end) do t[#t + 1] = w end
+					return table.concat(t)
+				end)
+				check("nested", function()
+					return coroutine.wrap(function()
+						return coroutine.wrap(function() return "nested" end)()
+					end)()
+				end)
+				check("closed", function()
+					local r
+					local co = coroutine.create(function()
+						local x <close> = setmetatable({}, {__close = function() r = string.lower("CLOSED") end})
+						coroutine.yield()
+					end)
+					coroutine.resume(co)
+					assert(coroutine.close(co))
+					return r
+				end)
+
+				-- One that outlives the handler goes back to the normal limit,
+				-- counted from where it is resumed.
+				local kept
+				check(1, function()
+					kept = coroutine.wrap(function()
+						coroutine.yield(1)
+						local depth = 0
+						local function f() depth = depth + 1 return 1 + f() end
+						local ok, e = pcall(f)
+						return ok, e, depth
+					end)
+					return kept()
+				end)
+				local ok, e, depth = kept()
+				assert(ok == false and e:find("stack overflow", 1, true), e)
+				local limit = ` + itoa(map[int]int{0: vm.DefaultMaxCallDepth, 200: 200}[depth]) + `
+				assert(depth > limit - 20 and depth <= limit, depth)
+			`); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	// An ordinary error raised just below the limit.
+	_, run := reuseVM(t)
+	if _, err := run(`
+		local function deep(n) if n == 0 then error("x", 0) end return 1 + deep(n - 1) end
+		for _, d in ipairs{9000, 9900, 9980, 9990} do
+			local ok, r = xpcall(deep, function(e)
+				return coroutine.wrap(function()
+					local function g(n) if n == 0 then return e .. d end local r = g(n - 1) return r end
+					return g(20)
+				end)()
+			end, d)
+			assert(ok == false and r == "x" .. d, r)
+		end
+	`); err != nil {
+		t.Fatal(err)
+	}
+}
