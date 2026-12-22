@@ -85,17 +85,12 @@ func BenchmarkTableSlidingWindow(b *testing.B) {
 	t := NewEmptyTable()
 	const window = 100
 	for i := 1; i <= b.N; i++ {
-		// Restart before the array part's size cap would stop the run.
-		j := i % 4000000
-		if j == 0 {
-			t = NewEmptyTable()
-			continue
-		}
-		t.SetInt(j, True)
-		if j > window {
-			t.SetInt(j-window, Nil)
+		t.SetInt(i, True)
+		if i > window {
+			t.SetInt(i-window, Nil)
 		}
 	}
+	b.ReportMetric(float64(cap(t.array)), "array-slots")
 }
 
 // BenchmarkTableHashFill fills the hash part with sparse integer keys.

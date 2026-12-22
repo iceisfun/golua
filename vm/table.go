@@ -1010,10 +1010,20 @@ func (t *Table) maybePromoteIntKeys() {
 			total++
 		}
 	}
-	// computesizes: the largest power-of-two size that would be more than
-	// half occupied. Sizes past maxTableEntries are never considered, so the
-	// len(t.array) <= maxTableEntries invariant the append paths rely on to
-	// stay clear of Go's fatal OOM still holds.
+	size := denseArraySize(&nums, total)
+	if size <= len(t.array) {
+		t.noPromote = int32(n)
+		return
+	}
+	t.promoteIntKeysTo(size)
+}
+
+// denseArraySize is reference Lua's computesizes: the largest power-of-two
+// array size that would be more than half occupied, given total candidate keys
+// of which nums[b] satisfy 2^(b-1) < k <= 2^b. Sizes past maxTableEntries are
+// never considered, so the len(t.array) <= maxTableEntries invariant the append
+// paths rely on to stay clear of Go's fatal OOM still holds.
+func denseArraySize(nums *[64]int, total int) int {
 	size, sum, twoToB := 0, 0, 1
 	for b := 0; b < len(nums) && twoToB/2 < total && twoToB <= maxTableEntries; b++ {
 		sum += nums[b]
@@ -1022,11 +1032,70 @@ func (t *Table) maybePromoteIntKeys() {
 		}
 		twoToB *= 2
 	}
-	if size <= len(t.array) {
-		t.noPromote = int32(n)
-		return
+	return size
+}
+
+// sparseArrayMin is the array length from which an append that finds the
+// array full checks whether what fills it is mostly holes. Below it the holes
+// are cheaper to keep (1.5 MB at most) than hash entries are to use.
+// A variable only so that tests can lower it; never written outside tests.
+var sparseArrayMin = 1 << 16
+
+// demoteSparseArray is the opposite of maybePromoteIntKeys, and reference
+// Lua's rehash does both at once. A queue that pushes at t[tail] and clears
+// t[head] without ever draining leaves its array part full of holes: only
+// trailing nils are cut off, so the array covers every index the queue has
+// ever used, grows with the number of pushes rather than the number of
+// elements, and ends in "not enough memory" with a handful of them live.
+//
+// When a full array is less than a quarter occupied, keep the prefix that is
+// dense enough to deserve an array and move the rest to the hash part, in
+// ascending order. Reports whether it did; the caller's key, just past the old
+// array, then belongs in the hash part as well.
+//
+// This happens only on an insert of a new key, which the manual forbids during
+// a traversal. A traversal parked on an index deleted before the move gets
+// "invalid key to 'next'", as it does from reference Lua's rehash.
+//
+// Cost: one pass over an array that would otherwise be copied whole to grow,
+// and a dense one is recognised a quarter of the way in.
+func (t *Table) demoteSparseArray() bool {
+	old := t.array
+	live, limit := 0, len(old)/4
+	for i := range old {
+		if !old[i].IsNil() {
+			if live++; live >= limit {
+				return false
+			}
+		}
 	}
-	t.promoteIntKeysTo(size)
+	var nums [64]int
+	for i := range old {
+		if !old[i].IsNil() {
+			nums[bits.Len64(uint64(i))]++
+		}
+	}
+	// More than half occupied, with under a quarter live, puts size below
+	// half of len(old).
+	size := denseArraySize(&nums, live)
+	for size > 0 && old[size-1].IsNil() {
+		size--
+	}
+	for !old[size].IsNil() { // stops at a hole, of which there are plenty
+		size++
+	}
+	t.array = append([]Value(nil), old[:size]...)
+	t.releaseArrayIndices(len(old))
+	// The moved keys are sparse by construction: hold promotion off while they
+	// go in, and until the hash part has outgrown them.
+	t.noPromote = math.MaxInt32
+	for i := size; i < len(old); i++ {
+		if !old[i].IsNil() {
+			t.setIntHash(int64(i+1), old[i])
+		}
+	}
+	t.noPromote = int32(len(t.intHash))
+	return true
 }
 
 // promoteIntKeysTo grows the array part to size (holes allowed) and moves
@@ -1618,6 +1687,10 @@ func (t *Table) Set(key, value Value) error {
 					if t.updateHashResidentInt(i, value) {
 						return nil
 					}
+					if n := len(t.array); n >= sparseArrayMin && n == cap(t.array) && t.demoteSparseArray() {
+						t.setIntHash(i, value)
+						return nil
+					}
 					// Extend array. Cap growth to bound runaway tables that
 					// would otherwise reach Go's runtime.throw("out of memory")
 					// from runtime.growslice (uncatchable by recover/pcall).
@@ -1677,6 +1750,10 @@ func (t *Table) SetInt(i int, value Value) {
 		// A key already resident in the hash part stays there and keeps its
 		// ordered-keys slot (invariant (3)).
 		if t.updateHashResidentInt(int64(i), value) {
+			return
+		}
+		if n := len(t.array); n >= sparseArrayMin && n == cap(t.array) && t.demoteSparseArray() {
+			t.setIntHash(int64(i), value)
 			return
 		}
 		// Cap growth to bound runaway tables that would otherwise reach
@@ -2492,7 +2569,19 @@ func (t *Table) ForEach(fn func(key, value Value) bool) {
 		ws.forEach(fn)
 		return
 	}
-	for i, v := range t.array {
+	// The callback may insert, which can move indices between the array and the
+	// hash part (demoteSparseArray) or reallocate the array. So look every index
+	// up where it lives by now, and leave what the array part covered at the
+	// start out of the second loop: those indices have had their turn. The
+	// bound is fixed because a callback that appends must not extend the walk.
+	covered := len(t.array)
+	for i := 0; i < covered; i++ {
+		var v Value
+		if i < len(t.array) {
+			v = t.array[i]
+		} else {
+			v = t.GetInt(i + 1)
+		}
 		if !v.IsNil() {
 			if !fn(NewInt(int64(i+1)), v) {
 				return
@@ -2505,6 +2594,9 @@ func (t *Table) ForEach(fn func(key, value Value) bool) {
 	// every key after the insert.
 	for i := 0; i < len(t.keys); i++ {
 		k := t.keys[i]
+		if k.typ == typeInt && k.ival() >= 1 && k.ival() <= int64(covered) {
+			continue
+		}
 		if v, alive := t.getKeyValue(k); alive {
 			if !fn(k, v) {
 				return
