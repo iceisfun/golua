@@ -37,6 +37,12 @@ type ProcessOptions struct {
 	Stderr bool
 	// MergeStderr routes stderr into stdout instead of exposing a separate stream.
 	MergeStderr bool
+
+	// OutputLimit bounds how many captured bytes are held per stream ahead of
+	// the reader. Once that much is unread the child is left to block on its
+	// full pipe. Wait and WaitTimeout lift the bound, so waiting for a process
+	// whose output nobody reads still returns. Zero means no bound.
+	OutputLimit int
 }
 
 // LuaProcess represents a running or completed external process.
@@ -61,6 +67,22 @@ type LuaProcess interface {
 	ReadStderr([]byte) (int, error)
 	// ReadStderrLine reads a single line from captured stderr.
 	ReadStderrLine() (string, error)
+}
+
+// LuaProcessLifecycle is an optional interface for a LuaProcess that can report
+// its completion and let go of its streams. Processes started by
+// DefaultProcessProvider implement it. The standard library falls back to the
+// LuaProcess methods for a process that does not.
+type LuaProcessLifecycle interface {
+	// Done returns a channel that is closed when the process has completed.
+	Done() <-chan struct{}
+	// CloseOutput closes the read ends of the captured output streams and drops
+	// what they had buffered. A child that keeps writing gets SIGPIPE or EPIPE.
+	CloseOutput() error
+	// Release is called when a script has dropped its last reference to the
+	// process. It closes stdin and discards further output, so the process no
+	// longer accumulates data, but lets it run to completion.
+	Release()
 }
 
 // ProcessResult holds the outcome of a completed process.
@@ -92,16 +114,16 @@ func (p *DefaultProcessProvider) Spawn(ctx context.Context, cmd string, args []s
 
 	c := exec.CommandContext(ctx, cmd, args...)
 
+	proc := &defaultProcess{
+		cmd:    c,
+		ctx:    ctx,
+		doneCh: make(chan struct{}),
+	}
+
 	// Use a process group so that context cancellation kills the entire
 	// process tree (e.g., sh -c "sleep 60" kills both sh and sleep).
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	c.Cancel = func() error {
-		if c.Process == nil {
-			return nil
-		}
-		// Kill the whole process group (negative PID)
-		return syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
-	}
+	c.Cancel = proc.terminate
 	// If the process group doesn't exit promptly after being killed,
 	// force-close the I/O pipes so drain goroutines unblock.
 	c.WaitDelay = 3 * time.Second
@@ -117,11 +139,6 @@ func (p *DefaultProcessProvider) Spawn(ctx context.Context, cmd string, args []s
 		c.Env = env
 	}
 
-	proc := &defaultProcess{
-		ctx:    ctx,
-		doneCh: make(chan struct{}),
-	}
-
 	if opts.Stdin {
 		stdin, err := c.StdinPipe()
 		if err != nil {
@@ -131,7 +148,7 @@ func (p *DefaultProcessProvider) Spawn(ctx context.Context, cmd string, args []s
 	}
 
 	// For stdout and stderr, we create pipes and read them in background
-	// goroutines that feed data into thread-safe ring buffers. This ensures
+	// goroutines that feed data into thread-safe buffers. This ensures
 	// the pipes are fully drained before cmd.Wait() is called.
 	var pipeWg sync.WaitGroup
 
@@ -146,7 +163,7 @@ func (p *DefaultProcessProvider) Spawn(ctx context.Context, cmd string, args []s
 		c.Stdout = pw
 		c.Stderr = pw
 		proc.mergedPipeWriter = pw
-		proc.stdoutPipe = newPipeBuffer(pr)
+		proc.stdoutPipe = newPipeBuffer(pr, opts.OutputLimit)
 		pipeWg.Add(1)
 		go func() {
 			defer pipeWg.Done()
@@ -158,7 +175,7 @@ func (p *DefaultProcessProvider) Spawn(ctx context.Context, cmd string, args []s
 			if err != nil {
 				return nil, fmt.Errorf("stdout pipe: %w", err)
 			}
-			proc.stdoutPipe = newPipeBuffer(stdout)
+			proc.stdoutPipe = newPipeBuffer(stdout, opts.OutputLimit)
 			pipeWg.Add(1)
 			go func() {
 				defer pipeWg.Done()
@@ -171,7 +188,7 @@ func (p *DefaultProcessProvider) Spawn(ctx context.Context, cmd string, args []s
 			if err != nil {
 				return nil, fmt.Errorf("stderr pipe: %w", err)
 			}
-			proc.stderrPipe = newPipeBuffer(stderr)
+			proc.stderrPipe = newPipeBuffer(stderr, opts.OutputLimit)
 			pipeWg.Add(1)
 			go func() {
 				defer pipeWg.Done()
@@ -181,6 +198,11 @@ func (p *DefaultProcessProvider) Spawn(ctx context.Context, cmd string, args []s
 	}
 
 	if err := c.Start(); err != nil {
+		if proc.mergedPipeWriter != nil {
+			proc.mergedPipeWriter.Close()
+		}
+		// Ends the drain goroutines and closes the read ends.
+		proc.CloseOutput()
 		return nil, err
 	}
 
@@ -191,8 +213,6 @@ func (p *DefaultProcessProvider) Spawn(ctx context.Context, cmd string, args []s
 		proc.mergedPipeWriter.Close()
 		proc.mergedPipeWriter = nil
 	}
-
-	proc.cmd = c
 
 	// Wait for pipes to drain, then call cmd.Wait()
 	go func() {
@@ -208,41 +228,100 @@ func (p *DefaultProcessProvider) Spawn(ctx context.Context, cmd string, args []s
 	return proc, nil
 }
 
+// pipeBufferKeep is the largest buffer an emptied pipeBuffer holds on to, and
+// the least consumed data worth copying the rest down for.
+const pipeBufferKeep = 64 << 10
+
 // pipeBuffer drains a pipe reader into a buffer that can be read concurrently.
 type pipeBuffer struct {
-	reader io.ReadCloser
-	mu     sync.Mutex
-	buf    []byte
-	pos    int // read position
-	eof    bool
-	cond   *sync.Cond
+	reader  io.ReadCloser
+	mu      sync.Mutex
+	buf     []byte
+	pos     int  // read position
+	limit   int  // unread bytes at which drain pauses; 0 = never
+	waiting int  // readers blocked for more data, which drain must not pause on
+	discard bool // drop incoming data
+	eof     bool
+	cond    *sync.Cond // any change of the fields above
 }
 
-func newPipeBuffer(r io.ReadCloser) *pipeBuffer {
-	pb := &pipeBuffer{reader: r}
+func newPipeBuffer(r io.ReadCloser, limit int) *pipeBuffer {
+	pb := &pipeBuffer{reader: r, limit: limit}
 	pb.cond = sync.NewCond(&pb.mu)
 	return pb
 }
 
 // drain reads from the pipe until EOF, appending to buf.
 func (pb *pipeBuffer) drain() {
+	defer pb.reader.Close()
 	tmp := make([]byte, 4096)
 	for {
 		n, err := pb.reader.Read(tmp)
-		if n > 0 {
-			pb.mu.Lock()
+		pb.mu.Lock()
+		if n > 0 && !pb.discard {
 			pb.buf = append(pb.buf, tmp[:n]...)
-			pb.cond.Broadcast()
-			pb.mu.Unlock()
 		}
 		if err != nil {
-			pb.mu.Lock()
 			pb.eof = true
-			pb.cond.Broadcast()
-			pb.mu.Unlock()
+		}
+		pb.cond.Broadcast()
+		for err == nil && pb.limit > 0 && len(pb.buf)-pb.pos >= pb.limit && pb.waiting == 0 {
+			pb.cond.Wait()
+		}
+		pb.mu.Unlock()
+		if err != nil {
 			return
 		}
 	}
+}
+
+// awaitMore blocks a reader until the buffer changes. Called with mu held.
+func (pb *pipeBuffer) awaitMore() {
+	pb.waiting++
+	pb.cond.Broadcast()
+	pb.cond.Wait()
+	pb.waiting--
+}
+
+// consume advances the read position by n and releases consumed memory. Called
+// with mu held.
+func (pb *pipeBuffer) consume(n int) {
+	pb.pos += n
+	switch rest := pb.buf[pb.pos:]; {
+	case len(rest) == 0:
+		if cap(pb.buf) > pipeBufferKeep {
+			pb.buf = nil
+		}
+		pb.buf, pb.pos = pb.buf[:0], 0
+	case pb.pos >= pipeBufferKeep && pb.pos >= len(rest):
+		// Copying no more than was consumed keeps the total cost linear.
+		pb.buf, pb.pos = append([]byte(nil), rest...), 0
+	}
+	pb.cond.Broadcast()
+}
+
+// lift removes the bound on unread data.
+func (pb *pipeBuffer) lift() {
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	pb.limit = 0
+	pb.cond.Broadcast()
+}
+
+// discardRest drops buffered and future data while still draining the pipe.
+func (pb *pipeBuffer) discardRest() {
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	pb.discard = true
+	pb.buf, pb.pos, pb.limit = nil, 0, 0
+	pb.cond.Broadcast()
+}
+
+// close drops buffered data and closes the read end, so the writer gets
+// SIGPIPE or EPIPE.
+func (pb *pipeBuffer) close() {
+	pb.discardRest()
+	pb.reader.Close()
 }
 
 // read copies available data into buf. Blocks until data is available or EOF.
@@ -251,7 +330,7 @@ func (pb *pipeBuffer) read(buf []byte) (int, error) {
 	defer pb.mu.Unlock()
 
 	for pb.pos >= len(pb.buf) && !pb.eof {
-		pb.cond.Wait()
+		pb.awaitMore()
 	}
 
 	if pb.pos >= len(pb.buf) {
@@ -259,7 +338,7 @@ func (pb *pipeBuffer) read(buf []byte) (int, error) {
 	}
 
 	n := copy(buf, pb.buf[pb.pos:])
-	pb.pos += n
+	pb.consume(n)
 	return n, nil
 }
 
@@ -277,7 +356,7 @@ func (pb *pipeBuffer) readLine() (string, error) {
 				if len(line) > 0 && line[len(line)-1] == '\r' {
 					line = line[:len(line)-1]
 				}
-				pb.pos = i + 1
+				pb.consume(i + 1 - start)
 				return line, nil
 			}
 		}
@@ -286,13 +365,13 @@ func (pb *pipeBuffer) readLine() (string, error) {
 			// Return remaining data without newline
 			if pb.pos < len(pb.buf) {
 				line := string(pb.buf[pb.pos:])
-				pb.pos = len(pb.buf)
+				pb.consume(len(pb.buf) - pb.pos)
 				return line, io.EOF
 			}
 			return "", io.EOF
 		}
 
-		pb.cond.Wait()
+		pb.awaitMore()
 	}
 }
 
@@ -360,6 +439,7 @@ func (p *defaultProcess) CloseStdin() error {
 }
 
 func (p *defaultProcess) Wait() ProcessResult {
+	p.eachOutput((*pipeBuffer).lift)
 	<-p.doneCh
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -367,6 +447,7 @@ func (p *defaultProcess) Wait() ProcessResult {
 }
 
 func (p *defaultProcess) WaitTimeout(timeout time.Duration) (ProcessResult, bool) {
+	p.eachOutput((*pipeBuffer).lift)
 	select {
 	case <-p.doneCh:
 		p.mu.Lock()
@@ -387,8 +468,41 @@ func (p *defaultProcess) Kill() error {
 	if p.cmd.Process == nil {
 		return fmt.Errorf("process not started")
 	}
-	// Kill the whole process group
-	return syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	return p.terminate()
+}
+
+// terminate kills the process with its whole group.
+func (p *defaultProcess) terminate() error {
+	err := syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	// Nobody may be left to read a bounded stream; let it reach EOF.
+	p.eachOutput((*pipeBuffer).lift)
+	return err
+}
+
+func (p *defaultProcess) eachOutput(f func(*pipeBuffer)) {
+	if p.stdoutPipe != nil {
+		f(p.stdoutPipe)
+	}
+	if p.stderrPipe != nil {
+		f(p.stderrPipe)
+	}
+}
+
+// Done implements LuaProcessLifecycle.
+func (p *defaultProcess) Done() <-chan struct{} { return p.doneCh }
+
+// CloseOutput implements LuaProcessLifecycle.
+func (p *defaultProcess) CloseOutput() error {
+	p.eachOutput((*pipeBuffer).close)
+	return nil
+}
+
+// Release implements LuaProcessLifecycle.
+func (p *defaultProcess) Release() {
+	if p.stdin != nil {
+		p.stdin.Close()
+	}
+	p.eachOutput((*pipeBuffer).discardRest)
 }
 
 func (p *defaultProcess) ReadStderr(buf []byte) (int, error) {

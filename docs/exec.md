@@ -260,8 +260,21 @@ type ProcessOptions struct {
     Stdout      bool               // capture stdout
     Stderr      bool               // capture stderr
     MergeStderr bool               // merge stderr into stdout
+
+    OutputLimit int                // unread bytes to hold before the child blocks; 0 = no bound
 }
 ```
+
+The `exec` module leaves `OutputLimit` unset. `io.popen`, which uses the same
+provider, sets it for the output it reads.
+
+### LuaProcessLifecycle
+
+A `LuaProcess` may also implement `LuaProcessLifecycle` (`Done`, `CloseOutput`,
+`Release`). `io.popen` handles then close the pipe before waiting for the child,
+so closing one does not wait for a command that is still writing, and dropped
+handles release their streams. A process without it only gets the `LuaProcess`
+calls.
 
 ## Security
 
