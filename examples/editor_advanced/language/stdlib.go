@@ -161,7 +161,7 @@ var tables = map[string][]StdlibEntry{
 	},
 	"glob": {
 		{Name: "match", Signature: "glob.match(pattern, name)", Doc: "Reports whether name matches the Go-style glob pattern.", Kind: "function", Parent: "glob"},
-		{Name: "match_words", Signature: "glob.match_words(pattern, name)", Doc: "Splits on whitespace and matches each word against the pattern.", Kind: "function", Parent: "glob"},
+		{Name: "match_words", Signature: "glob.match_words(pattern, name)", Doc: "Splits pattern and name on whitespace and matches them word by word; the word counts must be equal.", Kind: "function", Parent: "glob"},
 		{Name: "match_named", Signature: "glob.match_named(pattern, text)", Doc: "Returns matched and a table of named captures.", Kind: "function", Parent: "glob"},
 		{Name: "has_pattern", Signature: "glob.has_pattern(s)", Doc: "Reports whether s contains glob metacharacters.", Kind: "function", Parent: "glob"},
 	},
