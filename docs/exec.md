@@ -43,9 +43,12 @@ local r = exec.run("sh", "-c", "echo out; echo err >&2", {merge_stderr = true})
 | Field     | Type    | Description                    |
 |-----------|---------|--------------------------------|
 | `success` | boolean | true if exit code is 0         |
-| `code`    | number  | exit code                      |
+| `code`    | number  | exit code, -1 if killed by a signal |
 | `stdout`  | string  | captured standard output       |
 | `stderr`  | string  | captured standard error        |
+
+A command that cannot be started, for example because it does not exist, raises
+an error. The same goes for `exec.spawn`.
 
 ### exec.spawn(cmd, args..., [opts])
 
@@ -114,10 +117,12 @@ Closes the stdin pipe. Required for processes that read until EOF (e.g., `sort`)
 
 ### p:wait([ms])
 
-Without arguments, blocks until the process completes and returns a result table.
+Without arguments, blocks until the process completes and returns a result table
+with `success` and `code`, plus `signal` (the signal number) if a signal ended the
+process. Output is not part of it; read it from the handle.
 
-With a timeout in milliseconds, returns `result, done` where `done` is false
-if the timeout expired.
+With a timeout in milliseconds, returns `result, done`. If the timeout expired,
+`result` is nil and `done` is false.
 
 ```lua
 -- Blocking
@@ -140,7 +145,8 @@ Sends SIGKILL to the process and all its children (process group kill).
 
 ### p:exit_code()
 
-Returns the exit code, or nil if the process hasn't completed.
+Returns the exit code (-1 if a signal ended the process), or nil if the process
+hasn't completed.
 
 ### p:stderr()
 
@@ -196,7 +202,8 @@ print(r.stdout)
 
 ### env
 
-Replaces the process's entire environment. Keys and values must be strings.
+Replaces the process's entire environment. Keys must be strings; values are
+converted to strings.
 If not set, the process inherits the parent's environment.
 
 ```lua
@@ -210,7 +217,7 @@ print(r.stdout)  -- "hello\n"
 
 Kills the process (and all its children) if it doesn't complete within the
 given number of milliseconds. For `exec.run` and `exec.run_shell`, the
-function returns with `success = false`. For `exec.spawn`, the process is
+function returns with `success = false` and `code = -1`. For `exec.spawn`, the process is
 automatically killed when the timeout expires.
 
 ```lua

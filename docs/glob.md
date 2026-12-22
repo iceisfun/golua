@@ -24,7 +24,7 @@ The `glob` package provides a deliberately simple, safe, and fast matching primi
 | `[^abc]` | Matches any character NOT in the set |
 | `\c` | Matches literal character `c` (escapes metacharacters) |
 
-All matching is **case-insensitive**.
+All matching is **case-insensitive**. A character is a Unicode code point; a byte that is not part of valid UTF-8 counts as a character equal only to the same byte. `*` and `?` also match `/`.
 
 ## Lua API
 
@@ -36,6 +36,8 @@ The `glob` module is automatically available when `stdlib.Open` is called.
 | `glob.match_words(pattern, name)` | Splits on whitespace, matches each word |
 | `glob.match_named(pattern, text)` | Returns `matched, captures_table` |
 | `glob.has_pattern(s)` | Returns true if `s` contains metacharacters |
+
+A malformed pattern raises an error (`syntax error in pattern`).
 
 ```lua
 glob.match("h*o", "hello")             -- true

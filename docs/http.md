@@ -23,7 +23,8 @@ gohttp.Open(v) // registers the http global
 - HTTP access only exists if the host calls `http.Open(v)`
 - All requests respect VM context cancellation
 - Default timeout of 1 minute prevents runaway requests
-- No global HTTP client state is shared between VMs
+- Each request uses a new `http.Client` without a cookie jar. Connections go through Go's process-wide `http.DefaultTransport`, which all VMs share
+- Responses are read into memory whole, without a size limit
 - Hosts can omit this module entirely for sandboxed environments
 
 ## API Reference
@@ -131,7 +132,7 @@ local res = http.fetch({
 |-----------|----------------|------------------------------------------|
 | `url`     | string         | Request URL (required for `fetch`)       |
 | `method`  | string         | HTTP method (default: `"GET"` for fetch) |
-| `headers` | table          | Key-value pairs for request headers      |
+| `headers` | table          | Key-value pairs for request headers (string keys and values; others are ignored) |
 | `body`    | string / table | Request body                             |
 | `timeout` | number         | Timeout in seconds (default: 60)         |
 
@@ -153,7 +154,7 @@ All methods return a response table:
 
 ### res.json()
 
-Parses the response body as JSON and returns a Lua table:
+Parses the response body as JSON and returns the Lua value. Invalid JSON raises an error:
 
 ```lua
 local res = http.get("https://api.example.com/data")
@@ -173,13 +174,19 @@ JSON types map to Lua types:
 | boolean | boolean |
 | null    | nil     |
 
+Whole numbers up to 2^53 in magnitude become integers, all others floats.
+
+Names in `res.headers` are in canonical form (`Content-Type`). A header sent more
+than once shows its first value only.
+
 ## Table to JSON Coercion
 
 When a Lua table is passed as a request body, it is automatically converted to JSON:
 
 - Sequential integer keys starting from 1 produce a JSON array
-- All other tables produce a JSON object
+- All other tables, including the empty one, produce a JSON object
 - Nested tables are recursively converted
+- A cyclic table, or one nested deeper than 1000 levels, raises an error
 
 ```lua
 -- Produces JSON array: ["a", "b", "c"]

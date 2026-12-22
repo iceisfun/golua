@@ -27,17 +27,29 @@ func TestMyScript(t *testing.T) {
     v := vm.New(vm.WithCaptureOutput(true))
     stdlib.Open(v)
 
-    proto, _ := compile(`
+    block, err := parser.Parse("test", `
         print("hello", "world")
         print(1 + 2)
     `)
-    v.Run(proto)
+    if err != nil {
+        t.Fatal(err)
+    }
+    proto, err := compiler.Compile("test", block)
+    if err != nil {
+        t.Fatal(err)
+    }
+    if _, err := v.Run(proto); err != nil {
+        t.Fatal(err)
+    }
 
     lines := v.OutputLines()
-    assert(lines[0] == "hello\tworld")
-    assert(lines[1] == "3")
+    if len(lines) != 2 || lines[0] != "hello\tworld" || lines[1] != "3" {
+        t.Fatalf("unexpected output: %q", lines)
+    }
 }
 ```
+
+Only `print()` is captured, not `warn()` or `io.write()`. If the VM has a [`LuaPrintProvider`](print_provider.md), `print()` goes to that and nothing is captured.
 
 ### Coroutine Support
 
@@ -71,32 +83,37 @@ against inline `-->` directives in Lua source files.
 ### Directive Format
 
 ```lua
+-- exact match
 print("hello")
---> =hello              -- exact match
+--> =hello
 
 print(type(42))
---> =number              -- exact match
+--> =number
 
+-- regex match (prefix ~)
 print(tostring({}))
---> ~^table: 0x          -- regex match (prefix ~)
+--> ~^table: 0x
 
+-- regex: false + tab + anything + boom
 local ok, err = pcall(error, "boom")
 print(ok, err)
---> ~false\t.*boom       -- regex: false + tab + anything + boom
+--> ~false\t.*boom
 ```
 
-- `-->  =text` — exact string match against the output line
-- `-->  ~pattern` — Go regexp match against the output line
+- `--> =text` — exact string match against the output line
+- `--> ~pattern` — Go regexp match against the output line
+- The text or pattern runs to the end of the line, so a directive cannot carry a trailing comment
 - Directives are matched against `print()` output lines in order
-- Lines without `-->` produce output that is not checked
+- Every output line needs a directive; missing and extra lines both fail the test
 
-### Running Proposed Tests
+### Running Doctests
 
-Proposed test files live in `proposed_tests/` and run via:
+Doctest files live in `tests/doctest/` and run via:
 
 ```bash
-go test ./tests/ -run TestProposed -v
+go test ./tests/ -run TestDoctest -v
 ```
 
-The harness reports each directive's pass/fail status, making it easy to see
-which behaviors are implemented and which are still missing.
+The harness reports each directive that does not match. New tests can be staged
+in `proposed_tests/` in the repository root, which git ignores, and run with
+`-run TestProposed`.

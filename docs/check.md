@@ -25,6 +25,7 @@ Diagnostics map directly to Monaco's `IMarkerData`:
 ```typescript
 const markers = diagnostics.map(d => ({
     severity: d.severity,        // matches monaco.MarkerSeverity
+    code:     d.code,
     message:  d.message,
     startLineNumber: d.startLineNumber,
     startColumn:     d.startColumn,
@@ -57,7 +58,7 @@ Parses `input` as Lua source and returns a `Result`.
 ```go
 type Result struct {
     Block       *ast.Block   // partial AST, never nil
-    Diagnostics []Diagnostic // list of diagnostics
+    Diagnostics []Diagnostic // list of diagnostics, at most 10
 }
 
 func (r *Result) HasErrors() bool
@@ -67,22 +68,30 @@ func (r *Result) HasErrors() bool
 
 ```go
 type Diagnostic struct {
-    Severity        int    // Hint, Info, Warning, or Error
-    Code            string // stable identifier, e.g. "unfinished-string"
-    Message         string // human-readable error message
-    StartLineNumber int    // 1-based line
-    StartColumn     int    // 1-based column
-    EndLineNumber   int    // 1-based line
-    EndColumn       int    // 1-based column just past the range
+    Severity        int    `json:"severity"`        // Hint, Info, Warning, or Error
+    Code            string `json:"code,omitempty"`  // stable identifier, e.g. "unexpected-symbol"
+    Message         string `json:"message"`         // human-readable error message
+    StartLineNumber int    `json:"startLineNumber"` // 1-based line
+    StartColumn     int    `json:"startColumn"`     // 1-based column, in characters
+    EndLineNumber   int    `json:"endLineNumber"`   // 1-based line
+    EndColumn       int    `json:"endColumn"`       // 1-based column, exclusive
 }
 ```
 
+`Code` names the class of the problem and stays the same when the wording of
+`Message` changes, so an editor can group, filter or link diagnostics by it. The
+`check.Code...` constants list the values.
+
+## Error Recovery
+
+The parser stops at the first syntax error. To report more than one, `Check`
+blanks the source up to and including the line of the error and parses the rest,
+until that succeeds or there are 10 diagnostics. Blanking the opening line of a
+multi-line construct can produce a follow-up error on a later line.
+`Result.Block` always comes from the first parse.
+
 ## Limitations
 
-- **Line-level recovery** — the parser stops at the first error; `Check` then
-  blanks the source through that line and parses the rest, up to 10 diagnostics.
-  Blanking the opening line of a multi-line construct can cause a follow-on
-  diagnostic on a later line.
 - **Approximate spans** — a diagnostic covers the offending token, or one column
   when its width is unknown. An unfinished string or long comment is covered from
   its opening delimiter to where scanning stopped, which can be on a later line.
