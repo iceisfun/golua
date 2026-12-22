@@ -246,11 +246,11 @@ func (c *compiler) compileExprStep(expr ast.Expr, reg int, pend *[]pendItem) {
 		// so chains like t.a().a()... reuse one register per link.
 		if reg < fs.regTop() {
 			tmp := fs.freeReg
-			line := e.P.Line
+			line, moveLine := e.P.Line, exprEndLine(e)
 			// Queued first so it runs after the call itself, whose own
 			// continuation lands above it in the queue.
 			*pend = append(*pend, pendItem{rest: func() {
-				fs.emit(ABC(OP_MOVE, reg, tmp, 0, 0), line)
+				fs.emit(ABC(OP_MOVE, reg, tmp, 0, 0), moveLine)
 			}})
 			c.compileFuncCallStep(e, tmp, 2, line, pend) // C=2 → 1 result at tmp
 		} else {
@@ -261,9 +261,9 @@ func (c *compiler) compileExprStep(expr ast.Expr, reg int, pend *[]pendItem) {
 		// Same live-local guard as FuncCallExpr above.
 		if reg < fs.regTop() {
 			tmp := fs.freeReg
-			line := e.P.Line
+			line, moveLine := e.P.Line, exprEndLine(e)
 			*pend = append(*pend, pendItem{rest: func() {
-				fs.emit(ABC(OP_MOVE, reg, tmp, 0, 0), line)
+				fs.emit(ABC(OP_MOVE, reg, tmp, 0, 0), moveLine)
 			}})
 			c.compileMethodCallStep(e, tmp, 2, line, pend)
 		} else {
@@ -290,7 +290,7 @@ func (c *compiler) compileExprStep(expr ast.Expr, reg int, pend *[]pendItem) {
 		if reg < fs.regTop() {
 			tmp := fs.freeReg
 			c.compileTableConstructor(e, tmp)
-			fs.emit(ABC(OP_MOVE, reg, tmp, 0, 0), e.P.Line)
+			fs.emit(ABC(OP_MOVE, reg, tmp, 0, 0), exprEndLine(e))
 			fs.freeReg = tmp + 1
 		} else {
 			c.compileTableConstructor(e, reg)

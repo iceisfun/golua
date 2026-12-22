@@ -505,7 +505,8 @@ func (c *compiler) compileLocalStmtWithNext(s *ast.LocalStmt, nextLine int, next
 
 		// Fill missing values with nil (but not if last expr was multi-return)
 		if nValues < nNames && !lastIsMultiRet {
-			fs.emit(ABC(OP_LOADNIL, base+nValues, nNames-nValues-1, 0, 0), line)
+			// Reference adjust_assign runs once the last value has been read.
+			fs.emit(ABC(OP_LOADNIL, base+nValues, nNames-nValues-1, 0, 0), exprEndLine(s.Values[nValues-1]))
 		}
 	} else {
 		// No values — fill all with nil
@@ -606,7 +607,7 @@ func (c *compiler) compileAssignStmt(s *ast.AssignStmt) {
 
 	// For single assignment with single value, optimize
 	if nTargets == 1 && nValues == 1 {
-		c.compileSingleAssign(s.Targets[0], s.Values[0], line)
+		c.compileSingleAssign(s.Targets[0], s.Values[0])
 		return
 	}
 
@@ -805,11 +806,19 @@ func (c *compiler) compileAssignStmt(s *ast.AssignStmt) {
 		}
 	}
 
+	// Reference emits the nil padding and every store after the whole '='
+	// explist is parsed, so they all carry ls->lastline = the explist end line
+	// (the last value's end), not each target's own line.
+	rhsStoreLine := line
+	if len(s.Values) > 0 {
+		rhsStoreLine = exprEndLine(s.Values[len(s.Values)-1])
+	}
+
 	// Fill missing values with nil (but not if last expr was multi-return)
 	if nValues < nTargets && !lastIsMultiRet {
 		for i := nValues; i < nTargets; i++ {
 			reg := valBase + i
-			fs.emit(ABC(OP_LOADNIL, reg, 0, 0, 0), line)
+			fs.emit(ABC(OP_LOADNIL, reg, 0, 0, 0), rhsStoreLine)
 			if reg >= fs.freeReg {
 				fs.freeReg = reg + 1
 				if fs.freeReg > fs.maxReg {
@@ -823,13 +832,6 @@ func (c *compiler) compileAssignStmt(s *ast.AssignStmt) {
 	// table/key registers for indexed targets.
 	// Lua 5.4 assigns right-to-left so that in `t[1], t[1] = "a", "b"`,
 	// t[1] ends up as "a" (the leftmost assignment wins).
-	// Reference emits every store after the whole '=' explist is parsed, so
-	// they all carry ls->lastline = the explist end line (the last value's end),
-	// not each target's own line.
-	rhsStoreLine := line
-	if len(s.Values) > 0 {
-		rhsStoreLine = exprEndLine(s.Values[len(s.Values)-1])
-	}
 	for i := nTargets - 1; i >= 0; i-- {
 		pc := precomputed[i]
 		if pc.upval >= 0 {
@@ -848,7 +850,7 @@ func (c *compiler) compileAssignStmt(s *ast.AssignStmt) {
 				fs.emitSetField(pc.tableReg, pc.fieldK, valBase+i, 0, storeLine)
 			}
 		} else {
-			c.assignToTarget(s.Targets[i], valBase+i, line, pc.envSnap)
+			c.assignToTarget(s.Targets[i], valBase+i, rhsStoreLine, pc.envSnap)
 		}
 	}
 
@@ -857,7 +859,7 @@ func (c *compiler) compileAssignStmt(s *ast.AssignStmt) {
 
 // compileSingleAssign handles the common case of "x = expr" — assigns to
 // a local, upvalue, global, table field, or table index.
-func (c *compiler) compileSingleAssign(target ast.Expr, value ast.Expr, line int) {
+func (c *compiler) compileSingleAssign(target ast.Expr, value ast.Expr) {
 	fs := c.fs
 
 	switch t := target.(type) {
@@ -888,7 +890,7 @@ func (c *compiler) compileSingleAssign(target ast.Expr, value ast.Expr, line int
 			}
 			tempReg := fs.reserveReg()
 			c.compileExprToReg(value, tempReg)
-			fs.emit(ABC(OP_SETUPVAL, tempReg, idx, 0, 0), line)
+			fs.emit(ABC(OP_SETUPVAL, tempReg, idx, 0, 0), exprEndLine(value))
 			fs.freeReg = tempReg
 			return
 		}
@@ -898,13 +900,13 @@ func (c *compiler) compileSingleAssign(target ast.Expr, value ast.Expr, line int
 			nameK := fs.stringConstant(t.Name)
 			startReg := fs.freeReg
 			valC, valK := c.storeValueOperand(value)
-			fs.emitSetField(envReg, nameK, valC, valK, line)
+			fs.emitSetField(envReg, nameK, valC, valK, exprEndLine(value))
 			fs.freeReg = startReg
 			return
 		}
 		// Global: _ENV[name]
 		c.checkGlobalWrite(t.Name, target)
-		c.compileSetGlobal(t.Name, value, line)
+		c.compileSetGlobal(t.Name, value)
 
 	case *ast.FieldExpr:
 		// Reference Lua references the live register of a bare-local table
@@ -1243,7 +1245,7 @@ func (c *compiler) assignToTarget(target ast.Expr, srcReg int, line int, envSnap
 }
 
 // compileSetGlobal compiles _ENV[name] = value.
-func (c *compiler) compileSetGlobal(name string, value ast.Expr, line int) {
+func (c *compiler) compileSetGlobal(name string, value ast.Expr) {
 	fs := c.fs
 	nameK := fs.stringConstant(name)
 	startReg := fs.freeReg
