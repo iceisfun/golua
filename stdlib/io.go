@@ -422,15 +422,29 @@ func extractLuaFileError(err error) (int, string) {
 	return errno, msg
 }
 
+// setFileError sets the results of a file operation that failed: nil, the
+// error description and errno, as luaL_fileresult does. An error that carries
+// no errno (a provider refusing the operation) has only its message.
+func setFileError(v *vm.VM, err error) int {
+	v.Set(0, vm.Nil)
+	var sysErr syscall.Errno
+	if !errors.As(err, &sysErr) {
+		v.Set(1, vm.NewString(err.Error()))
+		return 2
+	}
+	_, errDesc := extractLuaFileError(err)
+	v.Set(1, vm.NewString(errDesc))
+	v.Set(2, vm.NewInt(int64(sysErr)))
+	return 3
+}
+
 // makeIoTmpfile creates the io.tmpfile() function.
 func makeIoTmpfile(provider vm.LuaIoProvider) vm.NativeFunc {
 	return func(v *vm.VM) int {
 		ctx := v.Context()
 		f, err := provider.TmpFile(ctx)
 		if err != nil {
-			v.Set(0, vm.Nil)
-			v.Set(1, vm.NewString(err.Error()))
-			return 2
+			return setFileError(v, err)
 		}
 		v.Set(0, makeFileHandle(v, f))
 		return 1
@@ -469,9 +483,7 @@ func makeIoClose(ioTable *vm.Table) vm.NativeFunc {
 		err := fh.file.Close(ctx)
 		fh.closed = true
 		if err != nil {
-			v.Set(0, vm.Nil)
-			v.Set(1, vm.NewString(err.Error()))
-			return 2
+			return setFileError(v, err)
 		}
 
 		v.Set(0, vm.True)
@@ -520,9 +532,7 @@ func makeIoFlush(provider vm.LuaIoProvider) vm.NativeFunc {
 		fh.checkOpen(ctx, "flush")
 
 		if err := fh.file.Flush(ctx); err != nil {
-			v.Set(0, vm.Nil)
-			v.Set(1, vm.NewString(err.Error()))
-			return 2
+			return setFileError(v, err)
 		}
 
 		v.Set(0, vm.True)
@@ -786,9 +796,7 @@ func fileClose(v *vm.VM) int {
 	err := fh.file.Close(ctx)
 	fh.closed = true
 	if err != nil {
-		v.Set(0, vm.Nil)
-		v.Set(1, vm.NewString(err.Error()))
-		return 2
+		return setFileError(v, err)
 	}
 
 	v.Set(0, vm.True)
@@ -949,9 +957,7 @@ func fileSetVBuf(v *vm.VM) int {
 	ctx := v.Context()
 	err := fh.file.SetVBuf(ctx, modeStr, int(size))
 	if err != nil {
-		v.Set(0, vm.Nil)
-		v.Set(1, vm.NewString(err.Error()))
-		return 2
+		return setFileError(v, err)
 	}
 
 	// Lua 5.4: setvbuf returns true on success (not the file handle)
@@ -968,9 +974,7 @@ func fileFlush(v *vm.VM) int {
 
 	err := fh.file.Flush(ctx)
 	if err != nil {
-		v.Set(0, vm.Nil)
-		v.Set(1, vm.NewString(err.Error()))
-		return 2
+		return setFileError(v, err)
 	}
 
 	v.Set(0, vm.True)
