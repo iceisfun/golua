@@ -303,6 +303,10 @@ func (c *compiler) compileExprStep(expr ast.Expr, reg int, pend *[]pendItem) {
 		c.compileIndexExpr(e, reg, pend)
 
 	case *ast.ParenExpr: // e.g. (expr) — forces single result
+		if isLogicalExpr(e.Inner) {
+			c.compileLogical(e, reg)
+			return
+		}
 		c.compileExprToReg(e.Inner, reg)
 
 	case *ast.VarArgExpr: // e.g. ... — single vararg result
@@ -547,7 +551,7 @@ func (c *compiler) reducesToRight(e *ast.BinopExpr) bool {
 }
 
 // shapeOf computes the exprShape of expr. and/or chains are as long as the
-// source and compileAnd/compileOr ask again at each link, so they are settled
+// source and callers ask again at each link, so they are settled
 // along their left spine with a slice and memoized, rather than by recursion
 // or by re-walking.
 func (c *compiler) shapeOf(expr ast.Expr) exprShape {
@@ -1044,23 +1048,12 @@ func (c *compiler) compileBinop(e *ast.BinopExpr, reg int, pend *[]pendItem) {
 	fs := c.fs
 	line := e.P.Line
 
-	// Handle short-circuit operators
-	switch e.Op {
-	case "and":
-		c.compileAnd(e, reg, pend)
-		return
-	case "or":
-		c.compileOr(e, reg, pend)
-		return
-	case "..":
-		c.compileConcat(e, reg)
+	if isLogicalExpr(e) {
+		c.compileLogical(e, reg)
 		return
 	}
-
-	// Handle comparison operators
-	switch e.Op {
-	case "==", "~=", "<", "<=", ">", ">=":
-		c.compileComparison(e, reg)
+	if e.Op == ".." {
+		c.compileConcat(e, reg)
 		return
 	}
 
@@ -1365,34 +1358,8 @@ func (c *compiler) flattenConcat(e ast.Expr) []ast.Expr {
 	return []ast.Expr{e}
 }
 
-// compileComparison compiles == ~= < <= > >= into a comparison instruction
-// followed by conditional jumps that produce a boolean result in reg.
-func (c *compiler) compileComparison(e *ast.BinopExpr, reg int) {
-	fs := c.fs
-	// The comparison instruction itself (and the boolean it materializes) is
-	// emitted after the right operand is parsed, so reference Lua attributes it
-	// to the right operand's end line — which is what a runtime comparison error
-	// reports. The left-operand discharge keeps its own line.
-	opLine := exprEndLine(e)
-
-	// Emit the comparison itself (immediate form when an operand is a small
-	// constant, register form otherwise). It leaves freeReg where it found it.
-	base := fs.freeReg
-	c.compileComparisonTest(e, true, opLine)
-
-	// comparison + conditional jump → boolean. As in reference Lua, neither
-	// outcome ends in a jump: threadJumps would send that one past a jump
-	// following the expression, whose line a line hook would then not see.
-	jmpTrue := fs.emitJump(opLine)
-	fs.emit(ABC(OP_LFALSESKIP, reg, 0, 0, 0), opLine)
-	c.patchJump(jmpTrue)
-	fs.emit(ABC(OP_LOADTRUE, reg, 0, 0, 0), opLine)
-
-	fs.freeReg = base
-}
-
 // ---------------------------------------------------------------------------
-// Logical and/or
+// Comparisons, and/or and not
 // ---------------------------------------------------------------------------
 
 // isComparisonOp returns true if op is a comparison operator.
@@ -1426,8 +1393,7 @@ func (c *compiler) compileComparisonTest(e *ast.BinopExpr, invertSense bool, opL
 		return
 	}
 
-	// See compileComparison: read operands in place so an in-register local is
-	// compared live. base restores freeReg after the operands.
+	// Read operands in place so an in-register local is compared live. base restores freeReg after the operands.
 	base := fs.freeReg
 	leftReg, leftTmp := c.operandToReg(e.Left)
 	if leftTmp {
@@ -1470,7 +1436,7 @@ func (c *compiler) compileComparisonTest(e *ast.BinopExpr, invertSense bool, opL
 
 // tryComparisonImmediate emits an immediate/constant-operand compare for a
 // comparison whose other operand is a small integer constant (EQI/LTI/LEI/
-// GTI/GEI) or a string constant (EQK), with compileComparisonTest's k sense.
+// GTI/GEI) or a string, nil or boolean constant (EQK), with compileComparisonTest's k sense.
 // It returns false when no immediate form applies, having emitted nothing.
 //
 // The emitted instruction is semantically identical to LOADI/LOADK + the
@@ -1522,7 +1488,28 @@ func (c *compiler) tryComparisonImmediate(e *ast.BinopExpr, invertSense bool, op
 			fs.freeReg = base
 			return true
 		}
-		return false
+		// nil and booleans are constant operands too. If both sides are,
+		// reference Lua keeps the left one as the constant.
+		regExpr = e.Right
+		v, ok := c.nilOrBoolConst(e.Left)
+		if !ok {
+			regExpr = e.Left
+			if v, ok = c.nilOrBoolConst(e.Right); !ok {
+				return false
+			}
+		}
+		kidx := fs.addConstant(v)
+		if kidx > MaxArgB {
+			return false
+		}
+		base := fs.freeReg
+		reg, tmp := c.operandToReg(regExpr)
+		if tmp && regExpr == e.Left {
+			c.fixDischargedLine(e.P.Line)
+		}
+		fs.emit(ABC(OP_EQK, reg, kidx, 0, k), opLine)
+		fs.freeReg = base
+		return true
 	}
 
 	// Order comparison against a small-int operand. A constant on the left
@@ -1577,6 +1564,21 @@ func (c *compiler) tryComparisonImmediate(e *ast.BinopExpr, invertSense bool, op
 	return true
 }
 
+// nilOrBoolConst returns the value of expr if it is a constant nil, true or
+// false, including a folded `not` of a constant.
+func (c *compiler) nilOrBoolConst(expr ast.Expr) (Value, bool) {
+	expr, effects := bareOperand(c.fs, expr)
+	if len(effects) > 0 {
+		return Value{}, false
+	}
+	if e, ok := expr.(*ast.UnopExpr); ok && e.Op == "not" {
+		s := c.leafShape(e)
+		return BoolValue(s.truthy), s.isConst && !s.code
+	}
+	v, ok := c.tryFoldConstScalar(expr)
+	return v, ok && (v.Type == ValNil || v.Type == ValTrue || v.Type == ValFalse)
+}
+
 // isImmediateEqConst reports whether expr can be the constant operand of an
 // EQI/EQK equality compare.
 func isImmediateEqConst(expr ast.Expr) bool {
@@ -1587,266 +1589,178 @@ func isImmediateEqConst(expr ast.Expr) bool {
 	return ok
 }
 
-// compileComparisonCond compiles a comparison expression as a condition,
-// emitting the comparison + JMP. Returns the JMP PC to patch to the false
-// path. The comparison is compiled with the given k sense: k=0 means
-// "skip next (JMP) if comparison is TRUE" (used by and),
-// k=1 means "skip next (JMP) if comparison is FALSE" (used by or).
-func (c *compiler) compileComparisonCond(e *ast.BinopExpr, invertSense bool) int {
-	line := e.P.Line
-	c.compileComparisonTest(e, invertSense, line)
-	return c.fs.emitJump(line) // JMP to false/true path
+// isLogicalExpr reports whether expr, seen through parentheses, is a
+// comparison, an and/or or a `not`: the expressions compileLogical compiles.
+func isLogicalExpr(expr ast.Expr) bool {
+	switch e := unparen(expr).(type) {
+	case *ast.UnopExpr:
+		return e.Op == "not"
+	case *ast.BinopExpr:
+		return e.Op == "and" || e.Op == "or" || isComparisonOp(e.Op)
+	}
+	return false
 }
 
-// compileAnd compiles "a and b" — short-circuits to a if a is falsy.
+// compileLogical compiles a comparison, and/or or `not` expression, possibly in
+// parentheses, for its value, which it leaves in reg.
 //
-// When the left operand is a comparison, the comparison's conditional jump
-// is fused with the and short-circuit, avoiding boolean materialization.
-// This matches reference Lua 5.4's codegen and is critical for keeping
-// instruction counts compatible with debug count hooks.
-func (c *compiler) compileAnd(e *ast.BinopExpr, reg int, pend *[]pendItem) {
+// It produces the code of reference Lua's jump lists. Each operand that can
+// decide the expression emits one test and a jump (see condJumps); only the
+// last operand is loaded. A decisive operand whose own value is the result is
+// tested with TESTSET, which stores it, and jumps to the end. One that only
+// yields a boolean (a comparison, or anything under a `not`) jumps to an
+// LFALSESKIP/LOADTRUE pair placed after the last operand:
+//
+//	<load last operand>       (absent if it is a comparison)
+//	JMP        end            (likewise)
+//	LFALSESKIP reg
+//	LOADTRUE   reg
+//	end:
+//
+// Which outcomes end in a jump is visible to a line hook: threadJumps sends a
+// jump past another one that follows the expression, as `break` would be, and
+// the hook then does not see the line of the latter.
+func (c *compiler) compileLogical(expr ast.Expr, reg int) {
 	fs := c.fs
-	line := e.P.Line
+	line := exprEndLine(expr)
+	depth := c.exprDepth
+	defer func() { c.exprDepth = depth }()
 
-	// `L and x` with L ending in a constant that is always true is just x:
-	// reference goiftrue emits no test for it (see reducesToRight).
-	if c.reducesToRight(e) {
-		c.compileReducedToRight(e, reg, pend)
-		return
+	// Operands are evaluated in scratch registers. If reg is itself the top
+	// temporary it is the first of them, so that a chain or a nested
+	// expression needs no register per level. A live local must keep its value
+	// until the last operand has read it.
+	base := fs.freeReg
+	scratch := base
+	if reg >= fs.regTop() && base == reg+1 {
+		scratch = reg
 	}
 
-	// Optimization: if left is a comparison, fuse with and short-circuit.
-	// Instead of: materialize boolean → TESTSET → JMP,
-	// emit: comparison → JMP-to-false (2 instructions, not 7).
-	// Uses LOADFALSE (not LFALSESKIP) on the false path to avoid
-	// skipping the wrong instruction when nested inside or/if.
-	if cmp, ok := e.Left.(*ast.BinopExpr); ok && isComparisonOp(cmp.Op) {
-		// comparison skips JMP if TRUE (invertSense=false → k=0 for <,<=,==)
-		// so JMP fires when comparison is FALSE → short-circuit
-		falseJmp := c.compileComparisonCond(cmp, false)
-
-		// Compile right operand normally.
-		c.compileExprToReg(e.Right, reg)
-
-		endJmp := fs.emitJump(line) // jump over false path
-		if endsInComparison(e.Right) {
-			fs.unthreaded = append(fs.unthreaded, endJmp)
+	// Jumps taken when the whole expression is false [0] or true [1].
+	var jumps [2][]int
+	outcome := func(v bool) *[]int {
+		if v {
+			return &jumps[1]
 		}
-		c.patchJump(falseJmp)
-		fs.emit(ABC(OP_LOADFALSE, reg, 0, 0, 0), line)
-		c.patchJump(endJmp)
-		return
+		return &jumps[0]
 	}
 
-	if reg < fs.regTop() {
-		// reg is a live local (assignment target): evaluate the left operand
-		// into a fresh temp so it can't clobber the local before the right
-		// operand reads it (e.g. n = (n==0) or stack(n-1)). TESTSET copies the
-		// kept value into reg on the short-circuit path.
-		tmp := fs.reserveReg()
-		if spineLink(e.Left) {
-			c.deferLeft(e.Left, tmp, pend, func() {
-				c.finishTestSet(e, reg, tmp, line, 0) // skip if falsy, keep value
-			})
+	var notLines []int // lines of the `not`s applied to expr, outermost first
+	isTest := false    // the last operand is a comparison
+descend:
+	for {
+		if c.exprDepth >= maxExprDepth {
+			c.exprTooDeep(expr)
 			return
 		}
-		c.compileExprToReg(e.Left, tmp)
-		c.finishTestSet(e, reg, tmp, line, 0)
-		return
-	}
-	// reg is a temporary: evaluate the left operand into it and test in place,
-	// so a chain (a and b and c ...) reuses one register instead of a fresh
-	// temp per level (which overflowed the 255-register limit at ~255 operands
-	// on programs reference Lua compiles). TEST reg,k=0 skips the short-circuit
-	// JMP when reg is truthy -> evaluate the right operand into reg; otherwise
-	// the JMP keeps reg = the (falsy) left value.
-	if spineLink(e.Left) {
-		c.deferLeft(e.Left, reg, pend, func() {
-			c.finishTest(e, reg, line, 0)
-		})
-		return
-	}
-	c.compileExprToReg(e.Left, reg)
-	c.finishTest(e, reg, line, 0)
-}
-
-// compileReducedToRight compiles a short-circuit operator that is just its
-// right operand (reducesToRight). The left operand still runs for its effects
-// when it emits code, and every path through it continues to the right
-// operand, whose value lands in reg.
-func (c *compiler) compileReducedToRight(e *ast.BinopExpr, reg int, pend *[]pendItem) {
-	fs := c.fs
-	if !c.shapeOf(e.Left).code {
-		c.compileExprToReg(e.Right, reg)
-		return
-	}
-	// A live local target must keep its value until the right operand has
-	// read it, so the left operand then goes to a scratch temp (as in
-	// compileAnd); a temporary target is used in place.
-	tmp := reg
-	if reg < fs.regTop() {
-		tmp = fs.reserveReg()
-	}
-	rest := func() {
-		if tmp == reg {
-			fs.freeReg = reg + 1
-		} else {
-			fs.freeReg = tmp
-		}
-		c.compileExprToReg(e.Right, reg)
-	}
-	if spineLink(e.Left) {
-		c.deferLeft(e.Left, tmp, pend, rest)
-		return
-	}
-	c.compileExprToReg(e.Left, tmp)
-	rest()
-}
-
-// endsInComparison reports whether the value of expr is the outcome of a
-// comparison unless an earlier and/or operand decides it. Reference Lua loads
-// such a boolean with the LFALSESKIP/LOADTRUE pair, which falls through to the
-// next instruction. Code here that leaves the expression with a jump instead
-// must keep that jump out of threadJumps: if the next statement starts with a
-// jump, a line hook has to see its line.
-func endsInComparison(expr ast.Expr) bool {
-	for {
-		switch e := unparen(expr).(type) {
+		c.exprDepth++
+		negated := len(notLines)%2 == 1
+		expr = unparen(expr)
+		fs.freeReg = scratch
+		switch e := expr.(type) {
 		case *ast.UnopExpr:
 			if e.Op != "not" {
-				return false
+				break descend
 			}
+			notLines = append(notLines, exprEndLine(e))
 			expr = e.Operand
 		case *ast.BinopExpr:
-			if e.Op != "and" && e.Op != "or" {
-				return isComparisonOp(e.Op)
+			switch {
+			case e.Op == "and" || e.Op == "or":
+				decisive := e.Op == "or"
+				list := outcome(decisive != negated)
+				*list = c.leftOperandJumps(e, decisive, testValue{keep: len(notLines) == 0}, *list)
+				expr = e.Right
+			case isComparisonOp(e.Op):
+				isTest = true
+				opLine := exprEndLine(e)
+				c.compileComparisonTest(e, !negated, opLine)
+				jumps[1] = append(jumps[1], fs.emitJump(opLine))
+				break descend
+			default:
+				break descend
 			}
-			expr = e.Right
 		default:
-			return false
+			break descend
 		}
 	}
-}
 
-// endsInTest is endsInComparison for the left operand of and/or, where a `not`
-// becomes a test as well, whatever its operand.
-func endsInTest(expr ast.Expr) bool {
-	for {
-		switch e := unparen(expr).(type) {
-		case *ast.UnopExpr:
-			return e.Op == "not"
-		case *ast.BinopExpr:
-			if e.Op != "and" && e.Op != "or" {
-				return isComparisonOp(e.Op)
+	if !isTest {
+		if len(notLines) == 0 {
+			c.compileExprToReg(expr, reg)
+		} else if s := c.leafShape(expr); s.isConst {
+			fs.emitBool(reg, s.truthy != (len(notLines)%2 == 1), line)
+		} else {
+			opReg, inPlace := plainLocalReg(fs, expr)
+			if !inPlace {
+				opReg = scratch
+				c.compileExprToReg(expr, opReg)
 			}
-			expr = e.Right
-		default:
-			return false
+			for i := len(notLines) - 1; i >= 0; i-- {
+				fs.emit(ABC(OP_NOT, reg, opReg, 0, 0), notLines[i])
+				opReg = reg
+			}
 		}
 	}
-}
 
-// finishTestSet completes a short-circuit operator whose left operand was
-// discharged into a temporary because the target register holds a live local.
-// k selects the sense: 0 for `and`, 1 for `or`.
-func (c *compiler) finishTestSet(e *ast.BinopExpr, reg, tmp, line, k int) {
-	fs := c.fs
-	fs.emit(ABC(OP_TESTSET, reg, tmp, 0, k), line)
-	jmp := fs.emitJump(line)
-	if endsInTest(e.Left) {
-		fs.unthreaded = append(fs.unthreaded, jmp)
-	}
-	c.compileExprToReg(e.Right, reg)
-	c.patchJump(jmp)
-	fs.freeReg = tmp
-}
-
-// finishTest completes a short-circuit operator whose left operand was
-// discharged into the target register and is tested in place. k selects the
-// sense: 0 for `and`, 1 for `or`.
-func (c *compiler) finishTest(e *ast.BinopExpr, reg, line, k int) {
-	fs := c.fs
-	// A call left operand leaves freeReg inflated past reg; reset it so the
-	// right operand compiles in place at reg instead of taking the temp+MOVE
-	// fallback (which compounds registers per level and overflows long chains).
-	fs.freeReg = reg + 1
-	fs.emit(ABC(OP_TEST, reg, 0, 0, k), line)
-	jmp := fs.emitJump(line)
-	if endsInTest(e.Left) {
-		fs.unthreaded = append(fs.unthreaded, jmp)
-	}
-	c.compileExprToReg(e.Right, reg)
-	c.patchJump(jmp)
-}
-
-// compileOr compiles "a or b" — short-circuits to a if a is truthy.
-//
-// When the left operand is a comparison, the comparison's conditional jump
-// is fused with the or short-circuit (inverted sense).
-func (c *compiler) compileOr(e *ast.BinopExpr, reg int, pend *[]pendItem) {
-	fs := c.fs
-	line := e.P.Line
-
-	// `L or x` with L ending in a constant that is always false is just x:
-	// reference goiffalse emits no test for it (see reducesToRight).
-	if c.reducesToRight(e) {
-		c.compileReducedToRight(e, reg, pend)
-		return
-	}
-
-	// Optimization: if left is a comparison, fuse with or short-circuit.
-	if cmp, ok := e.Left.(*ast.BinopExpr); ok && isComparisonOp(cmp.Op) {
-		// For or: skip JMP if comparison is FALSE (invertSense=true),
-		// because or short-circuits when left is truthy.
-		trueJmp := c.compileComparisonCond(cmp, true)
-
-		// Compile right operand
-		c.compileExprToReg(e.Right, reg)
-
-		endJmp := fs.emitJump(line) // jump over true path
-		if endsInComparison(e.Right) {
-			fs.unthreaded = append(fs.unthreaded, endJmp)
+	needBool := false
+	for _, list := range jumps {
+		for _, jpc := range list {
+			needBool = needBool || fs.proto.Code[jpc-1].OpCode() != OP_TESTSET
 		}
-		c.patchJump(trueJmp)
-		fs.emit(ABC(OP_LOADTRUE, reg, 0, 0, 0), line)
-		c.patchJump(endJmp) // both paths converge here
-		return
+	}
+	var loadBool [2]int // pcs of the instructions that load false and true
+	if needBool {
+		skip := -1
+		if !isTest {
+			skip = fs.emitJump(line)
+		}
+		loadBool[0] = fs.emit(ABC(OP_LFALSESKIP, reg, 0, 0, 0), line)
+		loadBool[1] = fs.emit(ABC(OP_LOADTRUE, reg, 0, 0, 0), line)
+		if skip >= 0 {
+			c.patchJump(skip)
+		}
+	}
+	for v, list := range jumps {
+		for _, jpc := range list {
+			test := &fs.proto.Code[jpc-1]
+			if test.OpCode() != OP_TESTSET {
+				c.patchJumpTo(jpc, loadBool[v])
+				continue
+			}
+			if src := test.B(); src == reg { // already in place
+				*test = ABC(OP_TEST, reg, 0, 0, test.K())
+			} else {
+				*test = ABC(OP_TESTSET, reg, src, 0, test.K())
+			}
+			c.patchJump(jpc)
+		}
 	}
 
-	if reg < fs.regTop() {
-		// reg is a live local: use a fresh temp for the left operand — see
-		// compileAnd.
-		tmp := fs.reserveReg()
-		if spineLink(e.Left) {
-			c.deferLeft(e.Left, tmp, pend, func() {
-				c.finishTestSet(e, reg, tmp, line, 1) // skip if truthy, keep value
-			})
-			return
-		}
-		c.compileExprToReg(e.Left, tmp)
-		c.finishTestSet(e, reg, tmp, line, 1)
-		return
+	fs.freeReg = base
+}
+
+// emitBool loads a boolean constant into reg.
+func (fs *funcState) emitBool(reg int, v bool, line int) {
+	op := OP_LOADFALSE
+	if v {
+		op = OP_LOADTRUE
 	}
-	// reg is a temporary: test in place so an or-chain reuses one register.
-	// TEST reg,k=1 skips the short-circuit JMP when reg is falsy -> evaluate the
-	// right operand into reg; otherwise the JMP keeps reg = the (truthy) left.
-	if spineLink(e.Left) {
-		c.deferLeft(e.Left, reg, pend, func() {
-			c.finishTest(e, reg, line, 1)
-		})
-		return
-	}
-	c.compileExprToReg(e.Left, reg)
-	c.finishTest(e, reg, line, 1)
+	fs.emit(ABC(op, reg, 0, 0, 0), line)
 }
 
 // ---------------------------------------------------------------------------
 // Unary operations
 // ---------------------------------------------------------------------------
 
-// compileUnop compiles a unary operator: -x (UNM), not x (NOT), #t (LEN), ~n (BNOT).
+// compileUnop compiles a unary operator: -x (UNM), not x (compileLogical),
+// #t (LEN), ~n (BNOT).
 func (c *compiler) compileUnop(e *ast.UnopExpr, reg int) {
 	fs := c.fs
+	if e.Op == "not" {
+		c.compileLogical(e, reg)
+		return
+	}
 	line := e.P.Line
 
 	// Read a plain in-register local operand in place (reference Lua's
@@ -1874,8 +1788,6 @@ func (c *compiler) compileUnop(e *ast.UnopExpr, reg int) {
 	switch e.Op {
 	case "-":
 		fs.emit(ABC(OP_UNM, reg, opReg, 0, 0), line)
-	case "not":
-		fs.emit(ABC(OP_NOT, reg, opReg, 0, 0), line)
 	case "#":
 		fs.emit(ABC(OP_LEN, reg, opReg, 0, 0), line)
 	case "~":

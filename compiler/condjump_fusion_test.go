@@ -972,3 +972,79 @@ func TestLongShortCircuitCondition(t *testing.T) {
 		t.Errorf("got %s, want 1", got)
 	}
 }
+
+// TestShortCircuitValues checks comparison and and/or/not expressions used as
+// values against the same expression spelled with function calls, over random
+// expressions and every combination of operand truthiness: same value, and the
+// same operands evaluated in the same order. The result goes to a temporary, a
+// new local, a local the expression reads, and into other operators.
+func TestShortCircuitValues(t *testing.T) {
+	const src = `
+local trace
+local function v(name, x) trace = trace .. name return x end
+local function And(x, y) if x then return y() end return x end
+local function Or(x, y) if x then return x end return y() end
+local function Not(x) if x then return false end return true end
+local function Eq(x, y) return rawequal(x, y) end
+local leaves = { "a", "b", "n", "u", "v('f', a)", "v('g', b)", "K", "nil", "true", "false", "2", "t.x", "-3" }
+local seed = 11
+local function rnd(m) seed = (seed * 1103515245 + 12345) % 2147483648 return seed // 65536 % m + 1 end
+-- gen returns a random expression and its spelling with calls.
+local function gen(d)
+    local k = d == 0 and 0 or rnd(9)
+    if k == 0 or k == 9 then local l = leaves[rnd(#leaves)] return l, l end
+    local x, fx = gen(d - 1)
+    if k <= 2 then return "not " .. x, "Not(" .. fx .. ")" end
+    local y, fy = gen(d - 1)
+    if k <= 4 then return "(" .. x .. " and " .. y .. ")", "And(" .. fx .. ", function() return " .. fy .. " end)" end
+    if k <= 6 then return "(" .. x .. " or " .. y .. ")", "Or(" .. fx .. ", function() return " .. fy .. " end)" end
+    if k == 7 then return "(" .. x .. " == " .. y .. ")", "Eq(" .. fx .. ", " .. fy .. ")" end
+    return "(" .. x .. " ~= " .. y .. ")", "Not(Eq(" .. fx .. ", " .. fy .. "))"
+end
+local forms = {
+    "return E",
+    "local r = E return r",
+    "a = E return a",
+    "b = E return b",
+    "local p, q = 1, E return q",
+    "local r = { 1, E, 3 } return r[2]",
+    "return (select(2, 1, E, 3))",
+    "return ((E) == nil) and 'nil' or E",
+    "return tostring(E) .. tostring(a)",
+}
+local count = 0
+for i = 1, 600 do
+    local e, fe = gen(i % 5)
+    for _, form in ipairs(forms) do
+        local function build(x)
+            return assert(load("local v, And, Or, Not, Eq, u = ... local K <const> = 's' " ..
+                "return function(a, b, n) local t = { x = b } " .. form:gsub("E", function() return x end) .. " end"))
+        end
+        local got, want = build(e), build(fe)
+        for _, u in ipairs { false, 1 } do
+            local got, want = got(v, And, Or, Not, Eq, u), want(v, And, Or, Not, Eq, u)
+            for _, a in ipairs { false, 1 } do for _, b in ipairs { false, "s" } do for n = 2, 3 do
+                trace = "" local rw = want(a, b, n) local tw = trace
+                trace = "" local rg = got(a, b, n)
+                assert(rg == rw and trace == tw, form .. ": " .. e)
+                count = count + 1
+            end end end
+        end
+    end
+end
+return count`
+	if got := firstString(t, runSrcOK(t, src)); got != "86400" {
+		t.Errorf("ran %s comparisons, want 86400", got)
+	}
+}
+
+// TestLongShortCircuitValue is TestLongShortCircuitCondition for chains whose
+// value is used.
+func TestLongShortCircuitValue(t *testing.T) {
+	const n = 100000
+	src := "local a, b = 1, false\nlocal x = " + strings.Repeat("a and ", n) + "7\nb = " +
+		strings.Repeat("b or ", n) + "a == 1\nreturn tostring(x) .. tostring(b)"
+	if got := firstString(t, runSrcOK(t, src)); got != "7true" {
+		t.Errorf("got %s, want 7true", got)
+	}
+}

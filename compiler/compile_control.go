@@ -1,6 +1,10 @@
 package compiler
 
-import "github.com/iceisfun/golua/v2/ast"
+import (
+	"slices"
+
+	"github.com/iceisfun/golua/v2/ast"
+)
 
 // This file holds control-flow statement lowering: if/elseif/else, the loop
 // forms (while, repeat, numeric for, generic for), do-blocks, break, and the
@@ -54,7 +58,7 @@ func (c *compiler) compileIfStmt(s *ast.IfStmt) {
 // if, while or repeat. Control falls through when the condition is true; the
 // returned jumps are the ones taken when it is false, for the caller to patch.
 func (c *compiler) compileCond(cond ast.Expr) []int {
-	return c.condJumps(cond, false, exprEndLine(cond), nil)
+	return c.condJumps(cond, false, exprEndLine(cond), testValue{}, nil)
 }
 
 // condJumps emits code that jumps when cond is true (when == true) or false
@@ -71,7 +75,9 @@ func (c *compiler) compileCond(cond ast.Expr) []int {
 // which is where reference Lua puts the test and its jump: the operator's line
 // for the left operand of and/or, the end of the whole condition otherwise. A
 // comparison is the exception, being emitted once its right operand is read.
-func (c *compiler) condJumps(cond ast.Expr, when bool, line int, jumps []int) []int {
+//
+// value says whether the operand that takes the jump must be kept as a value.
+func (c *compiler) condJumps(cond ast.Expr, when bool, line int, value testValue, jumps []int) []int {
 	fs := c.fs
 	if c.exprDepth >= maxExprDepth {
 		c.exprTooDeep(cond)
@@ -82,6 +88,7 @@ func (c *compiler) condJumps(cond ast.Expr, when bool, line int, jumps []int) []
 
 	// Parentheses are transparent here, since every leaf below consumes
 	// exactly one value, and `not` only flips the sense of the jump.
+	var nots []int
 	for {
 		cond = unparen(cond)
 		e, ok := cond.(*ast.UnopExpr)
@@ -89,12 +96,15 @@ func (c *compiler) condJumps(cond ast.Expr, when bool, line int, jumps []int) []
 			break
 		}
 		cond, when = e.Operand, !when
+		nots = append(nots, exprEndLine(e))
 	}
+	slices.Reverse(nots)
+	nots = append(nots, value.nots...)
 
 	if e, ok := cond.(*ast.BinopExpr); ok {
 		switch {
 		case e.Op == "and" || e.Op == "or":
-			return c.condShortCircuit(e, when, line, jumps)
+			return c.condShortCircuit(e, when, line, testValue{value.keep, nots}, jumps)
 		case isComparisonOp(e.Op):
 			line = exprEndLine(e)
 			c.compileComparisonTest(e, when, line)
@@ -102,35 +112,89 @@ func (c *compiler) condJumps(cond ast.Expr, when bool, line int, jumps []int) []
 		}
 	}
 
-	// A constant that can never take the jump needs no test.
-	if s := c.leafShape(cond); s.isConst && s.truthy != when {
-		return jumps
+	shape := c.leafShape(cond)
+	if shape.isConst && shape.truthy != when {
+		return jumps // a constant that can never take the jump needs no test
 	}
 
-	k := 1
-	if !when {
-		k = 0
+	temp := fs.freeReg
+	reg, inPlace := temp, false
+	if shape.isConst && len(nots) > 0 {
+		// `not` of a constant is folded into a constant, which is a value like
+		// any other.
+		if len(nots)%2 == 1 {
+			when = !when
+		}
+		nots = nil
+		fs.emitBool(fs.reserveReg(), when, line)
+	} else if reg, inPlace = plainLocalReg(fs, cond); !inPlace {
+		// TEST and NOT only read their operand, so a local is used in place;
+		// anything else goes to a temporary.
+		reg = temp
+		c.compileExprToReg(cond, reg)
 	}
-	if _, ok := cond.(*ast.NameExpr); ok {
-		// TEST only reads its register, so a local is tested in place.
-		if reg, ok := plainLocalReg(fs, cond); ok {
-			fs.emit(ABC(OP_TEST, reg, 0, 0, k), line)
-			return append(jumps, fs.emitJump(line))
+
+	// Reference Lua folds the outermost `not` into the test and runs the
+	// others. The value of such an operand is not in a register.
+	keep := value.keep && len(nots) == 0
+	if len(nots) > 1 {
+		if inPlace {
+			fs.reserveReg()
+		}
+		for _, notLine := range nots[:len(nots)-1] {
+			fs.emit(ABC(OP_NOT, temp, reg, 0, 0), notLine)
+			reg, when = temp, !when
 		}
 	}
-	reg := fs.freeReg
-	c.compileExprToReg(cond, reg)
-	fs.emit(ABC(OP_TEST, reg, 0, 0, k), line)
-	// The register is a temporary needed only by the TEST. Left allocated, it
+	k := 0
+	if when {
+		k = 1
+	}
+	if keep {
+		fs.emit(ABC(OP_TESTSET, 0, reg, 0, k), line)
+	} else {
+		fs.emit(ABC(OP_TEST, reg, 0, 0, k), line)
+	}
+	// The register is a temporary needed only by the test. Left allocated, it
 	// would push the locals of the body to higher registers.
-	fs.freeReg = reg
+	fs.freeReg = temp
 	return append(jumps, fs.emitJump(line))
 }
 
-// condShortCircuit is condJumps for an and/or expression. A chain of the same
-// operator leans to the left and is limited only by the size of the source, so
-// it is walked with a slice rather than by recursion.
-func (c *compiler) condShortCircuit(e *ast.BinopExpr, when bool, line int, jumps []int) []int {
+// testValue describes what becomes of the operand that takes a condJumps jump.
+type testValue struct {
+	// keep asks for an operand that is itself the value of the expression to
+	// be tested with TESTSET. compileLogical fills in the target register; it
+	// tells the jumps apart by that opcode.
+	keep bool
+	// nots holds the lines of the `not`s around the operand that the caller
+	// has removed (and accounted for in when), innermost first.
+	nots []int
+}
+
+// condShortCircuit is condJumps for an and/or expression.
+func (c *compiler) condShortCircuit(e *ast.BinopExpr, when bool, line int, value testValue, jumps []int) []int {
+	// Every operand but the last decides the whole expression when it is true
+	// (or) or false (and). If that is the outcome being jumped on, its jumps
+	// join the result; if not, they lead to the fall-through just past the
+	// last operand.
+	decisive := e.Op == "or"
+	var through []int
+	if decisive == when {
+		jumps = c.leftOperandJumps(e, decisive, testValue{keep: value.keep && len(value.nots) == 0}, jumps)
+	} else {
+		through = c.leftOperandJumps(e, decisive, testValue{}, nil)
+	}
+	jumps = c.condJumps(e.Right, when, line, value, jumps)
+	c.patchJumps(through)
+	return jumps
+}
+
+// leftOperandJumps emits the jumps taken when the left operand of the and/or
+// expression e decides it, being true (or) or false (and), as decisive says. A
+// chain of the same operator leans to the left and is limited only by the size
+// of the source, so it is walked with a slice rather than by recursion.
+func (c *compiler) leftOperandJumps(e *ast.BinopExpr, decisive bool, value testValue, jumps []int) []int {
 	spine := []*ast.BinopExpr{e}
 	for {
 		left, ok := unparen(spine[len(spine)-1].Left).(*ast.BinopExpr)
@@ -139,27 +203,11 @@ func (c *compiler) condShortCircuit(e *ast.BinopExpr, when bool, line int, jumps
 		}
 		spine = append(spine, left)
 	}
-
-	// Every operand but the last decides the whole expression when it is true
-	// (or) or false (and). If that is the outcome being jumped on, its jumps
-	// join the result; if not, they lead to the fall-through just past the
-	// last operand.
-	decisive := e.Op == "or"
-	var through []int
-	left := func(operand ast.Expr, opLine int) {
-		if decisive == when {
-			jumps = c.condJumps(operand, decisive, opLine, jumps)
-		} else {
-			through = c.condJumps(operand, decisive, opLine, through)
-		}
-	}
 	last := len(spine) - 1
-	left(spine[last].Left, spine[last].P.Line)
+	jumps = c.condJumps(spine[last].Left, decisive, spine[last].P.Line, value, jumps)
 	for i := last; i > 0; i-- {
-		left(spine[i].Right, spine[i-1].P.Line)
+		jumps = c.condJumps(spine[i].Right, decisive, spine[i-1].P.Line, value, jumps)
 	}
-	jumps = c.condJumps(e.Right, when, line, jumps)
-	c.patchJumps(through)
 	return jumps
 }
 

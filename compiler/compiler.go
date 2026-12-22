@@ -325,11 +325,7 @@ type funcState struct {
 	upvalues    []UpvalDesc
 	upvalLookup map[string]int // name → index in upvalues
 	constLookup map[Value]int  // deduplication map for constants
-
-	// unthreaded lists, in ascending order, the jumps threadJumps leaves alone
-	// (see endsInComparison).
-	unthreaded []int
-	globalEnv  globalEnv // Lua 5.5 global declaration tracking
+	globalEnv   globalEnv      // Lua 5.5 global declaration tracking
 
 	// locRegs holds the register of each proto.Locals entry, index for
 	// index, for closeFuncState to order the entries (see addLocVar).
@@ -541,7 +537,7 @@ func (c *compiler) closeFuncState() *Proto {
 	// is activated before its CLOSURE.
 	sort.Stable(locVarOrder{p.Locals, fs.locRegs})
 
-	threadJumps(p.Code, fs.unthreaded)
+	threadJumps(p.Code)
 
 	p.MaxStack = fs.maxReg
 	p.Upvalues = fs.upvalues
@@ -711,9 +707,24 @@ func (c *compiler) lastEmittedLine() int {
 // current line — which for the left operand of a binary operator is the
 // operator's line, not the operand's source line. This method replicates
 // that behavior for golua's AST-based compiler.
+//
+// The boolean outcomes of an expression are loaded in the same way, so the
+// instructions compileLogical ends with are all moved, and with them the load
+// of the last operand in front of them.
 func (c *compiler) fixDischargedLine(line int) {
 	fs := c.fs
+	code := fs.proto.Code
 	pc := fs.pc() - 1
+	if pc >= 1 && code[pc].OpCode() == OP_LOADTRUE && code[pc-1].OpCode() == OP_LFALSESKIP {
+		fs.fixLineAt(pc, line)
+		fs.fixLineAt(pc-1, line)
+		pc -= 2
+		if pc < 0 || code[pc].OpCode() != OP_JMP || code[pc].SJ() != 2 {
+			return // the last operand is a comparison
+		}
+		fs.fixLineAt(pc, line)
+		pc--
+	}
 	if pc < 0 {
 		return
 	}
@@ -1286,13 +1297,8 @@ func (fs *funcState) swapInClose(jumpPC, level int) int {
 // threadJumps points every jump that lands on another jump straight at the
 // final target, as reference Lua's luaK_finish does. Besides saving the hops,
 // it keeps a line hook from reporting the lines of the jumps in between.
-// The jumps at the pcs in keep, which are in ascending order, stay as they are.
-func threadJumps(code []Instruction, keep []int) {
+func threadJumps(code []Instruction) {
 	for pc, inst := range code {
-		if len(keep) > 0 && keep[0] == pc {
-			keep = keep[1:]
-			continue
-		}
 		if inst.OpCode() != OP_JMP {
 			continue
 		}
