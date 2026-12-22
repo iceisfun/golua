@@ -325,7 +325,11 @@ type funcState struct {
 	upvalues    []UpvalDesc
 	upvalLookup map[string]int // name → index in upvalues
 	constLookup map[Value]int  // deduplication map for constants
-	globalEnv   globalEnv      // Lua 5.5 global declaration tracking
+
+	// unthreaded lists, in ascending order, the jumps threadJumps leaves alone
+	// (see endsInComparison).
+	unthreaded []int
+	globalEnv  globalEnv // Lua 5.5 global declaration tracking
 
 	// locRegs holds the register of each proto.Locals entry, index for
 	// index, for closeFuncState to order the entries (see addLocVar).
@@ -537,7 +541,7 @@ func (c *compiler) closeFuncState() *Proto {
 	// is activated before its CLOSURE.
 	sort.Stable(locVarOrder{p.Locals, fs.locRegs})
 
-	threadJumps(p.Code)
+	threadJumps(p.Code, fs.unthreaded)
 
 	p.MaxStack = fs.maxReg
 	p.Upvalues = fs.upvalues
@@ -1282,8 +1286,13 @@ func (fs *funcState) swapInClose(jumpPC, level int) int {
 // threadJumps points every jump that lands on another jump straight at the
 // final target, as reference Lua's luaK_finish does. Besides saving the hops,
 // it keeps a line hook from reporting the lines of the jumps in between.
-func threadJumps(code []Instruction) {
+// The jumps at the pcs in keep, which are in ascending order, stay as they are.
+func threadJumps(code []Instruction, keep []int) {
 	for pc, inst := range code {
+		if len(keep) > 0 && keep[0] == pc {
+			keep = keep[1:]
+			continue
+		}
 		if inst.OpCode() != OP_JMP {
 			continue
 		}

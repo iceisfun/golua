@@ -1378,15 +1378,15 @@ func (c *compiler) compileComparison(e *ast.BinopExpr, reg int) {
 	// Emit the comparison itself (immediate form when an operand is a small
 	// constant, register form otherwise). It leaves freeReg where it found it.
 	base := fs.freeReg
-	c.compileComparisonTest(e, false, opLine)
+	c.compileComparisonTest(e, true, opLine)
 
-	// comparison + conditional jump → boolean
-	jmpFalse := fs.emitJump(opLine) // skip next if comparison fails
+	// comparison + conditional jump → boolean. As in reference Lua, neither
+	// outcome ends in a jump: threadJumps would send that one past a jump
+	// following the expression, whose line a line hook would then not see.
+	jmpTrue := fs.emitJump(opLine)
+	fs.emit(ABC(OP_LFALSESKIP, reg, 0, 0, 0), opLine)
+	c.patchJump(jmpTrue)
 	fs.emit(ABC(OP_LOADTRUE, reg, 0, 0, 0), opLine)
-	jmpEnd := fs.emitJump(opLine)
-	c.patchJump(jmpFalse)
-	fs.emit(ABC(OP_LOADFALSE, reg, 0, 0, 0), opLine)
-	c.patchJump(jmpEnd)
 
 	fs.freeReg = base
 }
@@ -1629,6 +1629,9 @@ func (c *compiler) compileAnd(e *ast.BinopExpr, reg int, pend *[]pendItem) {
 		c.compileExprToReg(e.Right, reg)
 
 		endJmp := fs.emitJump(line) // jump over false path
+		if endsInComparison(e.Right) {
+			fs.unthreaded = append(fs.unthreaded, endJmp)
+		}
 		c.patchJump(falseJmp)
 		fs.emit(ABC(OP_LOADFALSE, reg, 0, 0, 0), line)
 		c.patchJump(endJmp)
@@ -1700,6 +1703,49 @@ func (c *compiler) compileReducedToRight(e *ast.BinopExpr, reg int, pend *[]pend
 	rest()
 }
 
+// endsInComparison reports whether the value of expr is the outcome of a
+// comparison unless an earlier and/or operand decides it. Reference Lua loads
+// such a boolean with the LFALSESKIP/LOADTRUE pair, which falls through to the
+// next instruction. Code here that leaves the expression with a jump instead
+// must keep that jump out of threadJumps: if the next statement starts with a
+// jump, a line hook has to see its line.
+func endsInComparison(expr ast.Expr) bool {
+	for {
+		switch e := unparen(expr).(type) {
+		case *ast.UnopExpr:
+			if e.Op != "not" {
+				return false
+			}
+			expr = e.Operand
+		case *ast.BinopExpr:
+			if e.Op != "and" && e.Op != "or" {
+				return isComparisonOp(e.Op)
+			}
+			expr = e.Right
+		default:
+			return false
+		}
+	}
+}
+
+// endsInTest is endsInComparison for the left operand of and/or, where a `not`
+// becomes a test as well, whatever its operand.
+func endsInTest(expr ast.Expr) bool {
+	for {
+		switch e := unparen(expr).(type) {
+		case *ast.UnopExpr:
+			return e.Op == "not"
+		case *ast.BinopExpr:
+			if e.Op != "and" && e.Op != "or" {
+				return isComparisonOp(e.Op)
+			}
+			expr = e.Right
+		default:
+			return false
+		}
+	}
+}
+
 // finishTestSet completes a short-circuit operator whose left operand was
 // discharged into a temporary because the target register holds a live local.
 // k selects the sense: 0 for `and`, 1 for `or`.
@@ -1707,6 +1753,9 @@ func (c *compiler) finishTestSet(e *ast.BinopExpr, reg, tmp, line, k int) {
 	fs := c.fs
 	fs.emit(ABC(OP_TESTSET, reg, tmp, 0, k), line)
 	jmp := fs.emitJump(line)
+	if endsInTest(e.Left) {
+		fs.unthreaded = append(fs.unthreaded, jmp)
+	}
 	c.compileExprToReg(e.Right, reg)
 	c.patchJump(jmp)
 	fs.freeReg = tmp
@@ -1723,6 +1772,9 @@ func (c *compiler) finishTest(e *ast.BinopExpr, reg, line, k int) {
 	fs.freeReg = reg + 1
 	fs.emit(ABC(OP_TEST, reg, 0, 0, k), line)
 	jmp := fs.emitJump(line)
+	if endsInTest(e.Left) {
+		fs.unthreaded = append(fs.unthreaded, jmp)
+	}
 	c.compileExprToReg(e.Right, reg)
 	c.patchJump(jmp)
 }
@@ -1752,6 +1804,9 @@ func (c *compiler) compileOr(e *ast.BinopExpr, reg int, pend *[]pendItem) {
 		c.compileExprToReg(e.Right, reg)
 
 		endJmp := fs.emitJump(line) // jump over true path
+		if endsInComparison(e.Right) {
+			fs.unthreaded = append(fs.unthreaded, endJmp)
+		}
 		c.patchJump(trueJmp)
 		fs.emit(ABC(OP_LOADTRUE, reg, 0, 0, 0), line)
 		c.patchJump(endJmp) // both paths converge here
