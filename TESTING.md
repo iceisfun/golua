@@ -10,11 +10,11 @@ Full Lua programs that use `assert()` to validate behavior. Run with the full st
 go test ./tests -run TestLuaFiles -v
 ```
 
-### 2. Broken Tests (`tests/broken_*.lua`, `tests/broken/`)
+### 2. Broken Tests (`tests/broken_*.lua`)
 
-Known failures or missing features. Automatically skipped. Tracked as issues.
-
-Out of scope items that may or may not be applicable to future work.
+Known failures or missing features. Automatically skipped. Currently only
+`broken_weak_tables.lua`, which depends on Go GC timing (see
+[`wontfix/weak-tables-and-gc`](wontfix/weak-tables-and-gc/)).
 
 ### 3. Stdlib Tests (`tests/stdlib/*.lua`)
 
@@ -23,6 +23,9 @@ Regression tests for standard library functions. Each file focuses on one module
 ```bash
 go test ./tests -run TestStdlib -v
 ```
+
+Files named `test_heavy_*` use a lot of memory and CPU and are skipped unless
+the `-full` flag is given: `go test ./tests -full`.
 
 ### 4. Stress Tests (`tests/stress/*.lua`)
 
@@ -63,7 +66,7 @@ go test ./tests -run TestDoctest -v
 
 ### 6. VM Unit Tests (`vm/*_test.go`)
 
-Go-level tests for VM internals (opcodes, metamethods, limits). Cannot import `stdlib` due to circular dependency — use inline native functions instead.
+Go-level tests for VM internals (opcodes, metamethods, limits). Tests in `package vm` cannot import `stdlib` due to the circular dependency — use inline native functions, or put the test in `package vm_test`.
 
 ```bash
 go test ./vm -v
@@ -75,13 +78,13 @@ Go-level integration tests that exercise specific edge cases.
 
 ### 8. Proposed Tests (`proposed_tests/*.lua`)
 
-Staging area for new tests before promotion to `tests/doctest/`. Run with the doctest harness.
+Staging area for new tests before promotion to `tests/doctest/`. The directory is not checked in; create it to use it, otherwise the test is skipped. Run with the doctest harness.
 
 ```bash
 go test ./tests -run TestProposed -v
 ```
 
-### 9. Embedding, concurrency, and soak tests (root `*_test.go`, `package golua_test`)
+### 9. Embedding, concurrency, and soak tests (root `*_test.go`, mostly `package golua_test`)
 
 Property/stress tests for the Go-specific surfaces that have no PUC-Lua
 equivalent (so they use invariants, not differential comparison):
@@ -103,6 +106,17 @@ equivalent (so they use invariants, not differential comparison):
   ```bash
   GOLUA_SOAK=1 GOLUA_SOAK_DURATION=2m go test -run TestSoak -timeout 0 .
   ```
+
+### 10. Official Lua test suite (`tests/official_suite_test.go`)
+
+Runs the upstream Lua 5.5.0 test files, which are not checked in. Point
+`GOLUA_LUA55_TESTS` at the directory that holds them; without it the test
+is skipped. See
+[docs/official_test_suite.md](docs/official_test_suite.md).
+
+```bash
+GOLUA_LUA55_TESTS=/path/to/lua-5.5.0-tests go test ./tests -run TestOfficialSuite -v
+```
 
 ## Doctest Helper Functions
 
@@ -132,21 +146,26 @@ go run ./cmd/lua --test script.lua
 ```
 
 `--test` enables:
+- `DefaultOsProvider` (`os` without `execute` and `exit`)
 - `DefaultDebugProvider` (full debug library)
 - `JailedIoProvider` rooted at the script's directory
 - `DirCodeProvider` rooted at the working directory (enables `require` and `dofile`)
 
-Without `--test`, the CLI uses its normal interactive environment instead:
+Without `--test`, the CLI uses its normal environment instead:
+- `DefaultOsProvider`
 - `FullIoProvider` rooted at the script's directory
 - `DefaultExecProvider`
+- `DefaultProcessProvider` (`io.popen` and `exec`)
 - `DefaultExitHandler`
 - `DefaultDebugProvider`
 - `DirCodeProvider` rooted at the working directory
 
 ## Conformance Status
 
-All imported Lua conformance tests pass. Beyond the in-tree suite, behavior is
-validated byte-for-byte against the reference interpreters (`lua5.5.0` on
+The imported conformance tests in `tests/` pass; the files of the official suite
+that do not run clean are listed in
+[docs/official_test_suite.md](docs/official_test_suite.md). Beyond the in-tree
+suite, behavior is compared with the reference interpreters (`lua5.5.0` on
 `master`, `lua5.4.8` on `lua_5_4_8`) by the differential / property-based
 finders in the sibling [`golua-conformance`](https://github.com/iceisfun/golua-conformance)
 repo (pack / pattern / format / coercion / math / date / utf8 / coroutine /
@@ -167,4 +186,4 @@ For bug fixes, the recommended workflow is:
 1. Write a failing test that reproduces the bug
 2. Verify the test fails
 3. Fix the bug
-4. Verify against reference Lua 5.4.8 if applicable
+4. Verify against the reference Lua of the branch (`lua5.5.0` on `master`, `lua5.4.8` on `lua_5_4_8`) if applicable

@@ -37,9 +37,9 @@ Parity work is differential-tested against the upstream PUC-Rio interpreter.
 The relevant binaries:
 
 - **Lua 5.5.0** — `lua5.5.0` on `PATH` (use this for `master`)
-- **Lua 5.4.x** — `lua5.4` / `lua` on `PATH` is **5.4.6**, not 5.4.8. For exact
-  5.4.8 parity, build from source (`lua-5.4.8`) rather than trusting the `PATH`
-  binary.
+- **Lua 5.4.8** — `lua5.4.8` on `PATH` (use this for `lua_5_4_8`). A distribution's
+  `lua5.4` / `lua` is often an older 5.4 release; for exact 5.4.8 parity, build
+  from source (`lua-5.4.8`) and check with `lua5.4.8 -v`.
 
 Always confirm which version you are comparing against — 5.4 and 5.5 diverge in
 several observable behaviors (`#` borders, `pairs`/`__pairs` arity, removed math
@@ -73,19 +73,20 @@ See [TESTING.md](TESTING.md) for full details on the test infrastructure.
 - No unnecessary abstractions or premature optimization
 - Follow existing code patterns and conventions
 - Respect the **provider/capability model** — stdlib features are gated behind
-  capability interfaces (code, io, os, chan) so embedders can sandbox them
+  capability interfaces (code, io, os, debug, chan, time, exec) so embedders can sandbox them
 - Run `go vet ./...` and ensure no warnings
 
 ## Commit Messages
 
-Use the format: `type(scope): short description`
+Use the format: `package: short description`, naming the package or area the
+change is in, in lower case and the imperative mood.
 
 Examples:
 ```
-fix(vm): correct floor division for negative operands
-feat(stdlib): add string.pack and string.unpack
-test(stdlib): add regression test for table.sort with __lt
-docs(README): update feature list
+vm: correct floor division for negative operands
+stdlib: add string.pack and string.unpack
+vm, stdlib: report flush errors from file close, seek and setvbuf
+docs: update feature list
 ```
 
 ## Areas Accepting Contributions
