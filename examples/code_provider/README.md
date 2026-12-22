@@ -7,7 +7,7 @@ Demonstrates how to control what Lua code can be loaded at runtime using `LuaCod
 - **Embedded scripts**: Store Lua scripts in your Go binary
 - **Database-backed**: Load scripts from a database
 - **Virtual filesystem**: Map script names to different sources
-- **Security sandbox**: Restrict which scripts can be loaded
+- **Allowlisting**: Restrict which scripts can be loaded
 - **Audit logging**: Track what code is being loaded and by whom
 
 ## Run
@@ -51,8 +51,8 @@ type LuaCodeProvider interface {
 }
 
 type LuaCallerContext struct {
-    ScriptName string // set by the host with v.SetChunkName
-    VMID       string // set by the host with v.SetVMID
+    ScriptName string // which script is requesting
+    VMID       string // optional VM identifier
     CallDepth  int    // call stack depth
 }
 
@@ -61,6 +61,10 @@ type LuaLoaderCaps struct {
     AllowLoadfile bool // enable loadfile()
 }
 ```
+
+`ScriptName` is the VM's current chunk name. `dofile` sets it while the loaded
+chunk runs; for the chunk you start with `v.Run`, set it yourself with
+`v.SetChunkName("main.lua")`, otherwise it is empty.
 
 ## Common Patterns
 
@@ -76,27 +80,32 @@ if err := v.SetCodeProvider(provider); err != nil {
 
 ### Filesystem with Restrictions
 
-```go
-type SafeFileProvider struct {
-    basePath string
-    allowed  []string
-}
+`vm.NewDirCodeProvider` loads files below one directory. Names that resolve
+outside it, through `..` or a symlink, are refused:
 
-func (p *SafeFileProvider) LoadChunk(ctx context.Context, name string, caller *LuaCallerContext) ([]byte, string, error) {
-    // Validate path is within allowed directories
-    fullPath := filepath.Join(p.basePath, name)
-    if !isWithinAllowed(fullPath, p.allowed) {
-        return nil, "", errors.New("access denied")
-    }
-    source, err := os.ReadFile(fullPath)
-    return source, "@" + name, err
+```go
+provider := vm.NewDirCodeProvider("/path/to/scripts", vm.LuaLoaderCaps{
+    AllowDofile:   true,
+    AllowLoadfile: true,
+})
+provider.AllowRoot("/path/to/shared") // optional: admit another directory
+if err := v.SetCodeProvider(provider); err != nil {
+    log.Fatal(err)
 }
 ```
+
+The check is best effort, not a security boundary for hostile code.
 
 ### Logging/Auditing
 
 ```go
-func (p *AuditProvider) LoadChunk(ctx context.Context, name string, caller *LuaCallerContext) ([]byte, string, error) {
+type AuditProvider struct{ inner vm.LuaCodeProvider }
+
+func (p *AuditProvider) Capabilities(ctx context.Context) vm.LuaLoaderCaps {
+    return p.inner.Capabilities(ctx)
+}
+
+func (p *AuditProvider) LoadChunk(ctx context.Context, name string, caller *vm.LuaCallerContext) ([]byte, string, error) {
     log.Printf("AUDIT: %s loading %s at depth %d",
         caller.ScriptName, name, caller.CallDepth)
     return p.inner.LoadChunk(ctx, name, caller)

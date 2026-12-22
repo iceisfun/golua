@@ -12,4 +12,4 @@ go run ./examples/print_provider
 
 - prefix output for per-script logging
 - collect prints and warns for testing or structured processing
-- keep warn state isolated per VM
+- keep warn state isolated per VM (warnings are off until the script calls `warn("@on")` or the host calls `v.SetWarnEnabled(true)`)

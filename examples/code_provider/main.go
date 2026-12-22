@@ -11,7 +11,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"strings"
 
 	"github.com/iceisfun/golua/compiler"
 	"github.com/iceisfun/golua/parser"
@@ -64,7 +63,7 @@ func (p *InMemoryProvider) Capabilities(ctx context.Context) vm.LuaLoaderCaps {
 }
 
 // RestrictedProvider only allows loading from an allowlist.
-// This is useful for security-sensitive applications.
+// This is useful when scripts should only reach a fixed set of modules.
 type RestrictedProvider struct {
 	inner     vm.LuaCodeProvider
 	allowlist map[string]bool
@@ -154,7 +153,9 @@ func main() {
 		log.Fatalf("Compile error: %v", err)
 	}
 
-	v.SetChunkName("main.lua") // what LoadChunk sees as caller.ScriptName
+	// Name the running chunk so the provider's audit log can report which
+	// script requested each dofile() (caller.ScriptName).
+	v.SetChunkName("main.lua")
 	_, err = v.Run(proto)
 	if err != nil {
 		log.Fatalf("Runtime error: %v", err)
@@ -194,14 +195,4 @@ func main() {
 	v2.Run(proto2)
 
 	fmt.Println("\n=== Complete ===")
-}
-
-// Helper to check if a path is within allowed directory
-func isPathAllowed(path string, allowedDirs []string) bool {
-	for _, dir := range allowedDirs {
-		if strings.HasPrefix(path, dir) {
-			return true
-		}
-	}
-	return false
 }
