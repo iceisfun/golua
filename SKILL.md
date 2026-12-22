@@ -869,7 +869,8 @@ func (l *InMemoryLoader) Capabilities(ctx context.Context) vm.LuaLoaderCaps {
 ```
 
 The caller context gives you the requesting script name, VM ID, and call depth
-for audit logging or policy decisions.
+for audit logging or policy decisions. The name and ID are empty unless the host
+sets them with `v.SetChunkName` and `v.SetVMID`.
 
 ## Provider Interface Reference
 

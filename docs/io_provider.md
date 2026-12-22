@@ -91,7 +91,7 @@ Read-only filesystem access confined to a single directory:
 provider := vm.NewFullIoProvider("/app/data")
 ```
 
-Full read-write access confined to a root directory. Names are resolved as in `JailedIoProvider`. The OS temp directory is not reachable; `os.tmpname` names live in a private directory of the process, which is:
+Full read-write access confined to a root directory. Names are resolved as in `JailedIoProvider`. The OS temp directory is not reachable; `os.tmpname` names live in a private directory of the process, which is reachable. The provider has:
 
 - All standard modes: `"r"`, `"w"`, `"a"`, `"rb"`, `"wb"`, `"ab"`, `"r+"`, `"w+"`, `"a+"`
 - Capabilities: `AllowRead=true, AllowWrite=true`

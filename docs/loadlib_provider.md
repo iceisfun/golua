@@ -27,7 +27,7 @@ Resolves `(path, init)` to a callable loader function. The `path` and `init` arg
 - **On success**: return `(NativeFunc, "", "")`
 - **On failure**: return `(nil, errmsg, where)` where `where` is `"open"`, `"init"`, or `"absent"`
 
-The `caller` argument provides the requesting script's name, VM ID, and call depth.
+The `caller` argument provides the requesting script's name, VM ID, and call depth. The name and ID are the ones the host set with `v.SetChunkName` and `v.SetVMID`; both are empty otherwise.
 
 ## Example
 

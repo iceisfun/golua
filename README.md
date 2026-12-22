@@ -31,7 +31,7 @@ Good fits include plugin systems, user scripting, game logic, automation, and co
 - Bitwise operators (`&`, `|`, `~`, `<<`, `>>`) and `bit32` compat library
 - Integer division (`//`) and full integer/float numeric model
 - UTF-8 library (`utf8.char`, `utf8.codepoint`, `utf8.codes`, `utf8.len`, `utf8.offset`)
-- Deterministic `math.random` per VM instance (seeding one VM does not affect others)
+- Independent `math.random` state per VM instance (seeding one VM does not affect others; a given seed gives Lua 5.4's sequence)
 - Debug library, everything but the interactive `debug.debug` (`debug.getinfo`, `debug.traceback`, `debug.sethook`, `debug.getlocal`, `debug.setlocal`, `debug.getupvalue`, `debug.setupvalue`, `debug.upvalueid`, `debug.upvaluejoin`)
 - Go interop (call Lua from Go, expose Go functions to Lua)
 - Sandboxed code loading via [`LuaCodeProvider`](docs/code_provider.md) (controls `dofile`, `loadfile`, and `require`)
@@ -62,7 +62,7 @@ GoLua is published as two Go module major versions, tracked on separate branches
 
 - Battle-tested language spec with the widest ecosystem of Lua libraries and documentation
 - Binary chunks are interchangeable with PUC-Rio 5.4
-- Stable API. One compile-time break since v1.1.1: `vm.Value` can no longer be used with `==` or as a map key (see [Comparing Values](#comparing-values))
+- Stable API. One compile-time break since v1.1.1: `vm.Value` can no longer be used with `==` or as a map key (see [Comparing Values](#comparing-values)). Two changes in behavior to check for: the path-confined providers no longer admit the OS temp directory (see `AllowRoot` in [docs/io_provider.md](docs/io_provider.md)), and releases up to v1.1.1 cannot run chunks that `string.dump` writes now (see [Limitations](#limitations))
 - Best choice when you need maximum compatibility with existing Lua 5.4 code or bytecode
 
 ### v2 — Lua 5.5.0
@@ -620,7 +620,7 @@ return run()
 
 Header directives (`-- @key value`) are a **golua-specific extension** for embedders. They are **not** part of the Lua language as specified by Lua 5.4 / Lua 5.5; the reference Lua interpreter sees them as ordinary comments. This is by design:
 
-1. **Reference Lua executes the same source unchanged.** A `.lua` file with a directive header runs identically under `lua` / `lua5.5.0` and under GoLua.
+1. **Reference Lua executes the same source unchanged.** A `.lua` file with a directive header runs identically under `lua` / `lua5.4.8` and under GoLua.
 2. **The lexer, parser, compiler, and VM are unaffected.** Directives are scanned by a standalone source-level parser; there is no grammar change, no new tokens, no new AST nodes, and no bytecode change.
 3. **Stripped / source-less execution is unaffected.** Directives never enter the bytecode pipeline; a precompiled `*compiler.Proto` carries no directive data.
 

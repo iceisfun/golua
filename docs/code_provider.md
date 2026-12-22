@@ -39,7 +39,7 @@ type LuaCallerContext struct {
 
 Resolves a chunk name to source code. Returns the source bytes, a display name for error messages, and an error if the chunk cannot be found.
 
-The `caller` argument provides the requesting script's name, VM ID, and call depth for audit logging or access control.
+The `caller` argument provides the requesting script's name, VM ID, and call depth for audit logging or access control. The name and ID are the ones the host set with `v.SetChunkName` and `v.SetVMID`; both are empty otherwise.
 
 ### Capabilities
 

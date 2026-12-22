@@ -87,8 +87,9 @@ constants of the package, such as `check.CodeUnexpectedSymbol`
   including the error line and parses the rest, so it reports at most one error
   per line and at most ten in total. When the blanked line opened a block, a
   later line can produce a follow-up error.
-- **Approximate spans** — a diagnostic covers the token named in the message, or
-  one column. It never spans lines.
+- **Approximate spans** — a diagnostic covers the token named in the message, the
+  string or comment that an error is in, up to that error, or one column. It
+  never spans lines.
 - **Syntax only** — errors found by the compiler, such as a `goto` without a
   visible label, are not reported.
 - **Error severity only** — only `Error` severity is currently produced (no
