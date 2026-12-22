@@ -384,6 +384,31 @@ func TestFusedConditionShapes(t *testing.T) {
 			src:  "local function f(x) if 5 <= x then return 1 end return 2 end",
 			want: []string{"GEI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
 		},
+		{
+			name: "and of a local and a comparison",
+			src:  "local function f(a,b) if a and b < 3 then return 1 end return 2 end",
+			want: []string{"TEST", "JMP", "LTI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+		},
+		{
+			name: "or inside and",
+			src:  "local function f(a,b,c) while a and (b or c == 1) do a = b end end",
+			want: []string{"TEST", "JMP", "TEST", "JMP", "EQI", "JMP", "MOVE", "JMP", "RETURN0"},
+		},
+		{
+			name: "not over or",
+			src:  "local function f(a,b) if not (a or b) then return 1 end return 2 end",
+			want: []string{"TEST", "JMP", "TEST", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+		},
+		{
+			name: "repeat until with and",
+			src:  "local function f(a,b) repeat b = b - 1 until a and b < 0 end",
+			want: []string{"ADDI", "MMBINI", "TEST", "JMP", "LTI", "JMP", "RETURN0"},
+		},
+		{
+			name: "constant operand that cannot decide emits no test",
+			src:  "local function f(a) if a and 1 then return 1 end return 2 end",
+			want: []string{"TEST", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -413,6 +438,9 @@ func TestFusedConditionsEmitNoBooleanMaterialization(t *testing.T) {
 		"local function f(a,b) repeat a = a + 1 until a > b end",
 		"local function f(a,b) if not (a < b) then return 1 end end",
 		"local function f(a,b) if a < b then return 1 elseif a > b then return 2 end end",
+		"local function f(a,b) if a < b and b < 9 or a == 1 and b ~= 2 then return 1 end end",
+		"local function f(a,b) while not (a < b and (b < 9 or a == 1)) do a = a + 1 end end",
+		"local function f(a,b) repeat a = a + 1 until a > b or b == 3 end",
 	}
 	for _, src := range srcs {
 		p := findChild(t, compileSrc(t, src))
@@ -862,6 +890,7 @@ func TestCountHookInstructionCounts(t *testing.T) {
 		{"if immediate", "local d = 0\nif d == 0 then d = 1 end", 6, 6, 10},
 		{"while immediate", "local x = 0\nwhile x < 4 do x = x + 1 end", 18, 17, 42},
 		{"repeat immediate", "local x = 4\nrepeat x = x - 1 until x < 1", 15, 12, 35},
+		{"and/or", "local a, b = 1, nil\nif a and (b or a > 0) then b = a end", 9, 9, 14},
 	}
 	for _, tc := range cases {
 		src := "local n = 0\ndebug.sethook(function() n = n + 1 end, '', 1)\n" +
@@ -872,5 +901,74 @@ func TestCountHookInstructionCounts(t *testing.T) {
 			t.Errorf("%s: count hook saw %s instructions, want %d (lua5.5.0: %d, before fusion: %d)",
 				tc.name, got, tc.want, tc.ref, tc.was)
 		}
+	}
+}
+
+// TestShortCircuitConditions checks and/or/not conditions against the same
+// expression evaluated as a value, over random expressions and every
+// combination of operand truthiness: same outcome, and the same operands
+// evaluated in the same order.
+func TestShortCircuitConditions(t *testing.T) {
+	const src = `
+local trace
+local function v(name, x) trace = trace .. name return x end
+local pick
+local function gen(d)
+    if d == 0 then return pick("leaf") end
+    local k = pick("node")
+    if k == 1 then return "(" .. gen(d - 1) .. " and " .. gen(d - 1) .. ")" end
+    if k == 2 then return "(" .. gen(d - 1) .. " or " .. gen(d - 1) .. ")" end
+    if k == 3 then return "not " .. gen(d - 1) end
+    if k == 4 then return gen(0) .. " and " .. gen(d - 1) .. " or " .. gen(0) end
+    return gen(0)
+end
+local leaves = { "a", "b", "u", "v('f', a)", "v('g', b)", "(v('h', n) < 3)", "(n == 2)", "K",
+    "nil", "true", "t.x", "v('m', nil)", "((a and b) == b)" }
+local seed = 7
+local function rnd(m) seed = (seed * 1103515245 + 12345) % 2147483648 return seed // 65536 % m + 1 end
+function pick(what) return what == "leaf" and leaves[rnd(#leaves)] or rnd(5) end
+local count = 0
+for i = 1, 400 do
+    local e = gen(i % 5)
+    local code = "local v, u = ... local K <const> = 's' return function(a, b, n) local t = { x = b } " ..
+        "local r = 0 %s return r end"
+    local forms = {
+        "if E then r = 1 end",
+        "if E then r = 1 else r = 0 end",
+        "if n == 99 then r = 5 elseif E then r = 1 end",
+        "while E do r = 1 break end",
+        "repeat r = r + 1 if r == 2 then return 0 end until E",
+        "repeat r = r + 1 if r == 2 then return 0 end local q, g = a, function() return q end until E",
+    }
+    for _, u in ipairs { false, 1 } do
+        local want = assert(load((code:gsub("%%s", function() return "local x = " .. e .. " if x then r = 1 end" end))))(v, u)
+        for fi, form in ipairs(forms) do
+            local f = form:gsub("E", function() return e end)
+            local got = assert(load((code:gsub("%%s", function() return f end))))(v, u)
+            for _, a in ipairs { false, 1 } do for _, b in ipairs { false, "s" } do for n = 2, 3 do
+                trace = "" local rw = want(a, b, n) local tw = trace
+                trace = "" local rg = got(a, b, n)
+                assert(rg == rw and trace == tw, form .. ": " .. e)
+                count = count + 1
+            end end end
+        end
+    end
+end
+return count`
+	if got := firstString(t, runSrcOK(t, src)); got != "38400" {
+		t.Errorf("ran %s comparisons, want 38400", got)
+	}
+}
+
+// TestLongShortCircuitCondition compiles a chain whose length is bounded only
+// by the size of the source, which must not recurse per link.
+func TestLongShortCircuitCondition(t *testing.T) {
+	const n = 100000
+	and := strings.Repeat("a and ", n) + "a"
+	or := strings.Repeat("(b) or ", n) + "a"
+	src := "local a, b, r = 1, false, 0\nif " + and + " then r = r + 1 end\nif not (" +
+		or + ") then r = r + 10 end\nreturn r"
+	if got := firstString(t, runSrcOK(t, src)); got != "1" {
+		t.Errorf("got %s, want 1", got)
 	}
 }

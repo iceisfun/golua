@@ -1240,6 +1240,13 @@ func (c *compiler) patchJump(jpc int) {
 	c.patchJumpTo(jpc, c.fs.pc())
 }
 
+// patchJumps patches every jump in jpcs to jump to the current pc.
+func (c *compiler) patchJumps(jpcs []int) {
+	for _, jpc := range jpcs {
+		c.patchJump(jpc)
+	}
+}
+
 // patchJumpTo patches the jump at jpc to jump to target.
 func (c *compiler) patchJumpTo(jpc, target int) {
 	fs := c.fs

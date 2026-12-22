@@ -28,13 +28,12 @@ func (c *compiler) compileIfStmt(s *ast.IfStmt) {
 		// Compile remaining branches (they're dead code but must be valid)
 		for _, elif := range s.ElseIfs {
 			eline := elif.P.Line
-			eCondLine := c.compileCondJump(elif.Cond, false, eline)
-			elifJump := fs.emitJump(eCondLine)
+			elifJumps := c.compileCond(elif.Cond)
 			fs.enterScope(false)
 			c.compileBlock(elif.Then)
 			c.leaveScope(eline)
 			exitJumps = append(exitJumps, fs.emitJump(eline))
-			c.patchJump(elifJump)
+			c.patchJumps(elifJumps)
 		}
 		if s.Else != nil {
 			fs.enterScope(false)
@@ -63,13 +62,12 @@ func (c *compiler) compileIfStmt(s *ast.IfStmt) {
 
 		for _, elif := range s.ElseIfs {
 			eline := elif.P.Line
-			eCondLine := c.compileCondJump(elif.Cond, false, eline)
-			elifJump := fs.emitJump(eCondLine)
+			elifJumps := c.compileCond(elif.Cond)
 			fs.enterScope(false)
 			c.compileBlock(elif.Then)
 			c.leaveScope(eline)
 			exitJumps = append(exitJumps, fs.emitJump(eline))
-			c.patchJump(elifJump)
+			c.patchJumps(elifJumps)
 		}
 		if s.Else != nil {
 			fs.enterScope(false)
@@ -85,8 +83,7 @@ func (c *compiler) compileIfStmt(s *ast.IfStmt) {
 
 	// General case: emit TEST + JMP
 	thenLine := s.ThenLine
-	condLine := c.compileCondJump(s.Cond, false, thenLine)
-	thenJump := fs.emitJump(condLine) // jump past then-block if false
+	thenJumps := c.compileCond(s.Cond) // jump past then-block if false
 	fs.enterScope(false)
 	c.compileBlock(s.Then)
 	c.leaveScope(thenLine)
@@ -98,19 +95,18 @@ func (c *compiler) compileIfStmt(s *ast.IfStmt) {
 		exitJumps = append(exitJumps, fs.emitJump(exitLine))
 	}
 
-	c.patchJump(thenJump)
+	c.patchJumps(thenJumps)
 
 	// elseif branches
 	for _, elif := range s.ElseIfs {
 		eiThenLine := elif.ThenLine
-		eiCondLine := c.compileCondJump(elif.Cond, false, eiThenLine)
-		elifJump := fs.emitJump(eiCondLine)
+		elifJumps := c.compileCond(elif.Cond)
 		fs.enterScope(false)
 		c.compileBlock(elif.Then)
 		c.leaveScope(eiThenLine)
 		exitLine := c.lastEmittedLine()
 		exitJumps = append(exitJumps, fs.emitJump(exitLine))
-		c.patchJump(elifJump)
+		c.patchJumps(elifJumps)
 	}
 
 	// else
@@ -126,82 +122,117 @@ func (c *compiler) compileIfStmt(s *ast.IfStmt) {
 	}
 }
 
-// compileCondJump compiles an expression and emits a conditional jump.
-// If jumpOnFalse is true, it jumps when the condition is false.
-//
-// The returned line is the source line that the emitted TEST is attributed
-// to. Reference Lua attributes the condition's test/jump to the line of the
-// *last token of the condition expression*, not the line of the trailing
-// `then`/`do` keyword (which is what `fallbackLine` carries). Callers should
-// use the returned line for the JMP they emit immediately after, so the
-// whole condition test forms a single contiguous line run (matching the
-// line-hook trace produced by reference Lua).
-func (c *compiler) compileCondJump(cond ast.Expr, jumpOnFalse bool, fallbackLine int) int {
-	fs := c.fs
+// compileCond compiles cond for its truth value alone, as the condition of an
+// if, while or repeat. Control falls through when the condition is true; the
+// returned jumps are the ones taken when it is false, for the caller to patch.
+func (c *compiler) compileCond(cond ast.Expr) []int {
+	return c.condJumps(cond, false, exprEndLine(cond), nil)
+}
 
-	// Fused condition forms. Each emits a single instruction that already
-	// uses OP_TEST's "skip the next instruction if the result ~= k"
-	// convention, so the caller's JMP stays exactly where it was and no
-	// boolean is materialized (reference Lua's luaK_goiftrue/goiffalse).
-	switch e := cond.(type) {
-	case *ast.ParenExpr:
-		// Parentheses are transparent for a condition: only the truthiness
-		// of a single value matters, and every path below (compare, TEST)
-		// consumes exactly one value.
-		return c.compileCondJump(e.Inner, jumpOnFalse, fallbackLine)
-	case *ast.UnopExpr:
-		// `not x` flips the jump sense instead of materializing NOT + TEST,
-		// matching reference Lua's luaK_goiftrue/goiffalse negation.
-		if e.Op == "not" {
-			return c.compileCondJump(e.Operand, !jumpOnFalse, fallbackLine)
+// condJumps emits code that jumps when cond is true (when == true) or false
+// (when == false) and falls through otherwise. It appends the pcs of the jumps
+// it emitted to jumps and returns them, unpatched.
+//
+// No boolean is materialized for `and`, `or`, `not` or a comparison, whatever
+// their nesting: each leaf emits one instruction with OP_TEST's "skip the next
+// instruction if the result ~= k" convention, followed by its jump, and the
+// operators only decide where the jumps go. This is the code reference Lua
+// gets from luaK_goiftrue/luaK_goiffalse and its two jump lists.
+//
+// line is the line of the last token read when the outcome of cond is tested,
+// which is where reference Lua puts the test and its jump: the operator's line
+// for the left operand of and/or, the end of the whole condition otherwise. A
+// comparison is the exception, being emitted once its right operand is read.
+func (c *compiler) condJumps(cond ast.Expr, when bool, line int, jumps []int) []int {
+	fs := c.fs
+	if c.exprDepth >= maxExprDepth {
+		c.exprTooDeep(cond)
+		return jumps
+	}
+	c.exprDepth++
+	defer func() { c.exprDepth-- }()
+
+	// Parentheses are transparent here, since every leaf below consumes
+	// exactly one value, and `not` only flips the sense of the jump.
+	for {
+		cond = unparen(cond)
+		e, ok := cond.(*ast.UnopExpr)
+		if !ok || e.Op != "not" {
+			break
 		}
-	case *ast.BinopExpr:
-		// Top-level comparison: fuse into a single compare instruction that
-		// shares OP_TEST's skip convention, matching reference Lua's
-		// LT/LE/EQ (+ immediate forms) + JMP shape instead of materializing
-		// a boolean and testing it.
-		if isComparisonOp(e.Op) {
-			line := exprEndLine(e)
-			c.compileComparisonTest(e, jumpOnFalse, line)
-			return line
-		}
-	case *ast.NameExpr:
-		// A plain in-register local is tested in place — TEST only reads the
-		// register, so a live local is safe and the MOVE to a temp is
-		// unnecessary (matches reference Lua's exp2anyreg on VLOCAL).
-		if reg, ok := plainLocalReg(fs, cond); ok {
-			line := e.P.Line
-			k := 1
-			if !jumpOnFalse {
-				k = 0
-			}
-			fs.emit(ABC(OP_TEST, reg, 0, 0, k), line)
-			return line
+		cond, when = e.Operand, !when
+	}
+
+	if e, ok := cond.(*ast.BinopExpr); ok {
+		switch {
+		case e.Op == "and" || e.Op == "or":
+			return c.condShortCircuit(e, when, line, jumps)
+		case isComparisonOp(e.Op):
+			line = exprEndLine(e)
+			c.compileComparisonTest(e, when, line)
+			return append(jumps, fs.emitJump(line))
 		}
 	}
 
+	// A constant that can never take the jump needs no test.
+	if s := c.leafShape(cond); s.isConst && s.truthy != when {
+		return jumps
+	}
+
+	k := 1
+	if !when {
+		k = 0
+	}
+	if _, ok := cond.(*ast.NameExpr); ok {
+		// TEST only reads its register, so a local is tested in place.
+		if reg, ok := plainLocalReg(fs, cond); ok {
+			fs.emit(ABC(OP_TEST, reg, 0, 0, k), line)
+			return append(jumps, fs.emitJump(line))
+		}
+	}
 	reg := fs.freeReg
 	c.compileExprToReg(cond, reg)
-	// Use the line of the last instruction emitted while materializing the
-	// condition. This is the condition's own end line, matching reference
-	// Lua, rather than the keyword (`then`/`do`) line. If the condition
-	// emitted no instruction (e.g. an empty proto), fall back to the keyword.
-	line := fallbackLine
-	if l := c.lastEmittedLine(); l > 0 {
-		line = l
-	}
-	k := 1 // skip if truthy (jump on false)
-	if !jumpOnFalse {
-		k = 0 // skip if falsy (jump on true means we fall through on true)
-	}
 	fs.emit(ABC(OP_TEST, reg, 0, 0, k), line)
-	// Free the condition register — it's a temporary that is only needed for
-	// the TEST instruction above. Without this, the register "leaks" and
-	// subsequent locals in the then/body block get allocated to higher
-	// registers, causing debug.getlocal to return wrong values (the local
-	// name maps to the condition's register instead of the local's actual one).
+	// The register is a temporary needed only by the TEST. Left allocated, it
+	// would push the locals of the body to higher registers.
 	fs.freeReg = reg
-	return line
+	return append(jumps, fs.emitJump(line))
+}
+
+// condShortCircuit is condJumps for an and/or expression. A chain of the same
+// operator leans to the left and is limited only by the size of the source, so
+// it is walked with a slice rather than by recursion.
+func (c *compiler) condShortCircuit(e *ast.BinopExpr, when bool, line int, jumps []int) []int {
+	spine := []*ast.BinopExpr{e}
+	for {
+		left, ok := unparen(spine[len(spine)-1].Left).(*ast.BinopExpr)
+		if !ok || left.Op != e.Op {
+			break
+		}
+		spine = append(spine, left)
+	}
+
+	// Every operand but the last decides the whole expression when it is true
+	// (or) or false (and). If that is the outcome being jumped on, its jumps
+	// join the result; if not, they lead to the fall-through just past the
+	// last operand.
+	decisive := e.Op == "or"
+	var through []int
+	left := func(operand ast.Expr, opLine int) {
+		if decisive == when {
+			jumps = c.condJumps(operand, decisive, opLine, jumps)
+		} else {
+			through = c.condJumps(operand, decisive, opLine, through)
+		}
+	}
+	last := len(spine) - 1
+	left(spine[last].Left, spine[last].P.Line)
+	for i := last; i > 0; i-- {
+		left(spine[i].Right, spine[i-1].P.Line)
+	}
+	jumps = c.condJumps(e.Right, when, line, jumps)
+	c.patchJumps(through)
+	return jumps
 }
 
 // ---------------------------------------------------------------------------
@@ -267,8 +298,7 @@ func (c *compiler) compileWhileStmt(s *ast.WhileStmt) {
 	fs.enterScope(true)
 
 	// Test condition
-	condLine := c.compileCondJump(s.Cond, false, line)
-	exitJump := fs.emitJump(condLine)
+	exitJumps := c.compileCond(s.Cond)
 
 	// Body
 	c.compileBlock(s.Body)
@@ -302,7 +332,7 @@ func (c *compiler) compileWhileStmt(s *ast.WhileStmt) {
 	}
 
 	c.leaveScope(line)
-	c.patchJump(exitJump)
+	c.patchJumps(exitJumps)
 }
 
 // ---------------------------------------------------------------------------
@@ -353,15 +383,15 @@ func (c *compiler) compileRepeatStmt(s *ast.RepeatStmt) {
 		return
 	}
 
-	// Evaluate condition (may reference body locals; the fused forms read
-	// operand registers in place, which is safe — nothing below clears them).
-	// The JMP emitted after the test fires when the condition is falsy
-	// (keep looping) and falls through when it is truthy (exit).
-	condLine := c.compileCondJump(s.Cond, false, s.Cond.Pos().Line)
-	backJump := fs.emitJump(condLine)
+	// Evaluate condition (may reference body locals; operands are read in
+	// place, which is safe — nothing below clears them). The jumps are taken
+	// when the condition is falsy (keep looping); it falls through when it is
+	// truthy (exit).
+	backJumps := c.compileCond(s.Cond)
+	condLine := exprEndLine(s.Cond)
 
 	// Close upvalues for body locals before repeating, so each iteration gets
-	// its own closed upvalue copy. The test and its JMP must stay adjacent, so
+	// its own closed upvalue copy. A test and its JMP must stay adjacent, so
 	// — like reference Lua (lparser.c repeatstat) — the OP_CLOSE lives in a
 	// stub on the repeat path: the truthy fall-through jumps over it, and the
 	// exit path closes just past it. needsClose is queried only now because
@@ -370,9 +400,9 @@ func (c *compiler) compileRepeatStmt(s *ast.RepeatStmt) {
 	scope := fs.scopes[len(fs.scopes)-1]
 	if fs.needsClose(scope.nLocals) {
 		exitJump := fs.emitJump(condLine) // truthy fall-through: skip the stub
-		c.patchJump(backJump)             // falsy path lands on the stub
+		c.patchJumps(backJumps)           // falsy path lands on the stub
 		fs.emit(ABC(OP_CLOSE, scope.baseReg, 0, 0, 0), condLine)
-		backJump = fs.emitJump(condLine) // ... then jump back
+		backJumps = []int{fs.emitJump(condLine)} // ... then jump back
 		c.patchJump(exitJump)
 		// Exit path: fire __close here, attributed to the until-condition
 		// line as before. leaveScope's cleanup close below is a runtime
@@ -380,11 +410,13 @@ func (c *compiler) compileRepeatStmt(s *ast.RepeatStmt) {
 		fs.emit(ABC(OP_CLOSE, scope.baseReg, 0, 0, 0), condLine)
 	}
 
-	offset := loopStart - (backJump + 1)
-	if offset > MaxSJ || offset < MinSJ {
-		c.errorAtLine(s.Cond.End().Line, errControlStructureTooLong)
-	} else {
-		fs.proto.Code[backJump] = fs.proto.Code[backJump].SetSJ(offset)
+	for _, jpc := range backJumps {
+		offset := loopStart - (jpc + 1)
+		if offset > MaxSJ || offset < MinSJ {
+			c.errorAtLine(s.Cond.End().Line, errControlStructureTooLong)
+			break
+		}
+		fs.proto.Code[jpc] = fs.proto.Code[jpc].SetSJ(offset)
 	}
 
 	// Fall through here when condition is true (exit loop). Like the exit

@@ -157,12 +157,7 @@ func (c *compiler) deferLeft(operand ast.Expr, reg int, pend *[]pendItem, rest f
 // compileExprToReg compiles expr and ensures its value is in register reg.
 func (c *compiler) compileExprToReg(expr ast.Expr, reg int) {
 	if c.exprDepth >= maxExprDepth {
-		if c.err == nil {
-			// Reference Lua raises this one through luaD_throw rather than as
-			// a syntax error, so it carries no "source:line:" prefix — the
-			// same bare form the parser's own depth limit produces.
-			c.err = &token.PosError{Pos: expr.Pos(), Msg: "C stack overflow", Bare: true}
-		}
+		c.exprTooDeep(expr)
 		return
 	}
 	c.exprDepth++
@@ -170,6 +165,16 @@ func (c *compiler) compileExprToReg(expr ast.Expr, reg int) {
 	c.compileExprStep(expr, reg, &pend)
 	c.runPending(&pend)
 	c.exprDepth--
+}
+
+// exprTooDeep records the error for expressions nested past maxExprDepth.
+func (c *compiler) exprTooDeep(expr ast.Expr) {
+	if c.err == nil {
+		// Reference Lua raises this one through luaD_throw rather than as a
+		// syntax error, so it carries no "source:line:" prefix — the same bare
+		// form the parser's own depth limit produces.
+		c.err = &token.PosError{Pos: expr.Pos(), Msg: "C stack overflow", Bare: true}
+	}
 }
 
 // compileExprStep compiles expr into reg, queueing the tail of any spine link
