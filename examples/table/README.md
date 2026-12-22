@@ -23,12 +23,12 @@ type LuaTable interface {
 The mutating methods return an `error` so Go callers can react to invalid keys
 without a panic crossing the boundary (see `main.go`, which checks every `Set`).
 
-The default implementation (`*Table`) stores hash keys in an ordered slice, so `Next()` yields them in insertion order. This makes iteration deterministic as long as the table is not modified during traversal.
+The default implementation (`*Table`) stores hash keys in an ordered slice, so `Next()` yields them in insertion order until keys are removed. Iteration is deterministic as long as the table is not modified during traversal.
 
 ## Iteration Guarantees
 
 - **Deterministic order**: The same table iterated twice (without modification) produces the same key sequence.
-- **Insertion-ordered hash part**: Hash keys appear in the order they were first inserted.
+- **Insertion-ordered hash part**: Hash keys appear in the order they were first inserted. Once a key has been removed, a key added later may take its place, so do not rely on insertion order after removals.
 - **Array-first traversal**: `Next(nil)` visits the array part (integer keys 1..n) before the hash part.
 - **No Go map ordering**: The implementation does not rely on Go's `range map` ordering.
 

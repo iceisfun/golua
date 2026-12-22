@@ -2,7 +2,7 @@
 //
 // This example shows how to:
 // - Use JailedIoProvider for read-only, directory-jailed file access
-// - Use DefaultOsProvider for safe OS operations (clock, time, date, getenv)
+// - Use DefaultOsProvider for OS operations (clock, time, date, getenv)
 // - Combine IO and OS providers in a single VM
 // - Use filtered environment variable access
 package main

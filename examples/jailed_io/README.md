@@ -5,7 +5,7 @@ Demonstrates sandboxed file IO and OS operations using GoLua's capability-based 
 ## What it shows
 
 - **JailedIoProvider**: Read-only file access restricted to a specific directory
-- **DefaultOsProvider**: Safe OS operations (clock, time, date, getenv, setlocale)
+- **DefaultOsProvider**: OS operations (clock, time, date, getenv, setlocale)
 - **Filtered environment**: Restricting which environment variables Lua can access
 - **Write rejection**: Write modes are denied by the jailed provider
 
@@ -45,8 +45,8 @@ type LuaFile interface {
     Seek(ctx context.Context, whence string, offset int64) (int64, error)
     Flush(ctx context.Context) error
     Close(ctx context.Context) error
-    IsClosed() bool
-    // ... plus SetVBuf; see vm/io_provider.go for the full interface
+    IsClosed(ctx context.Context) bool
+    // ... plus SetVBuf and IsStd; see vm/io_provider.go for the full interface
 }
 
 type LuaIoCaps struct {

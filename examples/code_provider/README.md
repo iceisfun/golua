@@ -62,6 +62,9 @@ type LuaLoaderCaps struct {
 }
 ```
 
+`require` also loads modules through `LoadChunk`, whatever the capability flags
+say. `load` compiles a string the script already holds and does not call it.
+
 `ScriptName` is the VM's current chunk name. `dofile` sets it while the loaded
 chunk runs; for the chunk you start with `v.Run`, set it yourself with
 `v.SetChunkName("main.lua")`, otherwise it is empty.
