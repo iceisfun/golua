@@ -238,6 +238,12 @@ func NewFunction(f *Closure) Value {
 // NewNativeFunc creates a native function value.
 // The function is wrapped in a nativeFuncBox so that the resulting Value
 // can be used as a table key (Go function types are not comparable).
+//
+// It must not be inlined: in the initializer of a package-level variable the
+// compiler would then place the box in static data, and up to Go 1.24 weak.Make
+// (see makeWeakRef) aborts the process on a pointer outside the heap.
+//
+//go:noinline
 func NewNativeFunc(f NativeFunc) Value {
 	return Value{typ: typeNativeFunc, ptr: &nativeFuncBox{
 		fn: f,

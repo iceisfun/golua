@@ -78,3 +78,33 @@ func TestLibrariesArePerVM(t *testing.T) {
 		assert(string.extra == nil and bit32.extra == nil)
 		assert("1" + 1 == 2)`)
 }
+
+// A function created in a package-level variable, as those of the standard
+// library are, can be held by a weak table. Up to Go 1.24 that needs it to be on
+// the heap: weak.Make aborts the process otherwise.
+var packageLevelFunc = vm.NewNativeFunc(func(v *vm.VM) int { return 0 })
+
+func TestWeakTableHoldsSharedFunctions(t *testing.T) {
+	v := vm.New()
+	stdlib.Open(v)
+	v.SetGlobal("hostfunc", packageLevelFunc)
+	embedRun(t, v, `
+		local names, funcs = setmetatable({}, {__mode = "k"}), setmetatable({}, {__mode = "v"})
+		local n = 0
+		local function add(f, name)
+			names[f], funcs[name] = name, f
+			assert(names[f] == name and funcs[name] == f, name)
+			n = n + 1
+		end
+		for lib, t in pairs(package.loaded) do
+			for name, f in pairs(t) do
+				if type(f) == "function" then add(f, lib .. "." .. name) end
+			end
+		end
+		for name, f in pairs(getmetatable("")) do
+			if type(f) == "function" then add(f, name) end
+		end
+		assert(names[hostfunc] == "_G.hostfunc" and n > 100, n)
+		collectgarbage()
+		for name, f in pairs(funcs) do assert(names[f], name) end`)
+}
