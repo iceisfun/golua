@@ -818,6 +818,23 @@ func NewTableWithSize(narray, nhash int) *Table {
 	return t
 }
 
+// EnsureHashSize makes room for n keys in the hash part, so that a table about
+// to be filled does not grow step by step. Like the hints of NewTableWithSize,
+// n is advisory.
+func (t *Table) EnsureHashSize(n int) {
+	n = min(n, maxTablePrealloc)
+	if t.weakBackend() != nil || cap(t.keys) >= n {
+		return
+	}
+	old := t.keys
+	t.keys = make([]Value, len(old), n)
+	copy(t.keys, old)
+	t.keysGrown = false // the capacity is a hint again, see mapHint
+	if c := cap(old); c <= skInline {
+		clear(old[:c]) // see appendKey
+	}
+}
+
 // EnsureArraySize grows the array part to at least n slots, filling new
 // slots with Nil. This allows subsequent SetInt calls to place values
 // directly into the array part even if some intermediate indices are nil.
@@ -887,7 +904,8 @@ func (t *Table) mapHint(resident int) int {
 // ensureStrHash lazily initializes the string hash map.
 func (t *Table) ensureStrHash() map[string]Value {
 	if t.strHash == nil {
-		t.strHash = make(map[string]Value, t.mapHint(len(t.sstr)))
+		// The map takes over a full inline store plus the key that did not fit.
+		t.strHash = make(map[string]Value, max(t.mapHint(len(t.sstr)), skInline+1))
 	}
 	return t.strHash
 }
@@ -1364,9 +1382,22 @@ func (t *Table) appendKey(k Value) {
 	old := t.keys
 	if n := len(old); n == cap(old) {
 		t.keysGrown = true
-		if n >= 1024 {
-			// Double instead of append's 1.25x taper, as growArrayForAppend does.
-			t.keys = make([]Value, n, 2*n)
+		// Up to skInline, grow in step with the inline string store, which has
+		// as many entries. A large slice doubles instead of following append's
+		// 1.25x taper, as growArrayForAppend does.
+		grown := 0
+		switch {
+		case n < 2:
+			grown = 2
+		case n < skSmall:
+			grown = skSmall
+		case n < skInline:
+			grown = skInline
+		case n >= 1024:
+			grown = 2 * n
+		}
+		if grown > 0 {
+			t.keys = make([]Value, n, grown)
 			copy(t.keys, old)
 		}
 	}
