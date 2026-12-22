@@ -41,6 +41,8 @@ http.post(url, { name = "alice", id = 42 })
 http.post(url, { "a", "b", "c" })
 ```
 
+Cyclic tables, and tables nested more than 1000 deep, raise an error.
+
 ## Timeouts
 
 Default timeout is 60 seconds. Override per-request:
@@ -48,6 +50,8 @@ Default timeout is 60 seconds. Override per-request:
 ```lua
 http.get(url, { timeout = 5 })  -- 5 second timeout
 ```
+
+Timeouts and other request failures raise an error; catch them with `pcall`.
 
 ## Security
 

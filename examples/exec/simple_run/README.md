@@ -11,7 +11,7 @@ go run ./examples/exec/simple_run
 ## Demonstrates
 
 - basic command execution
-- working directory and environment overrides
+- setting the working directory and environment (`env` replaces the whole environment)
 - merged stderr and per-call timeout options
 
 Requires Unix-style commands like `ls` and `sh`.

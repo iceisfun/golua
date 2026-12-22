@@ -18,4 +18,6 @@ go run ./examples/editor/
 
 ## Security
 
-The VM is sandboxed: 5s timeout, 10M instruction limit, no file/OS/network access.
+The VM is sandboxed: 5s timeout, 10M instruction budget (`vm.Limits`), no file/OS/network access.
+These limits are best effort, not a security boundary for hostile code; the
+server listens on 127.0.0.1 only.

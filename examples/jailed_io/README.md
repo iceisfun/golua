@@ -27,27 +27,26 @@ Controls how Lua opens and reads files. Implement this to back `io.open`, `io.cl
 
 ```go
 type LuaIoProvider interface {
-    Open(ctx context.Context, name string, mode string) (LuaFile, error)
+    Open(ctx context.Context, name, mode string) (LuaFile, error)
     Capabilities(ctx context.Context) LuaIoCaps
     Stdin(ctx context.Context) LuaFile
     Stdout(ctx context.Context) LuaFile
     Stderr(ctx context.Context) LuaFile
     TmpName(ctx context.Context) (string, error)
+    TmpFile(ctx context.Context) (LuaFile, error)
     Remove(ctx context.Context, name string) error
     Rename(ctx context.Context, oldname, newname string) error
-    TmpFile(ctx context.Context) (LuaFile, error)
 }
 
 type LuaFile interface {
-    Read(ctx context.Context, format string) (string, error) // "a", "l", "L", "n"
+    Read(ctx context.Context, format string) (string, error)  // "a", "l", "L", "n"
     ReadBytes(ctx context.Context, n int) (string, error)
     Write(ctx context.Context, data string) error
     Seek(ctx context.Context, whence string, offset int64) (int64, error)
     Flush(ctx context.Context) error
-    SetVBuf(ctx context.Context, mode string, size int) error
     Close(ctx context.Context) error
-    IsClosed(ctx context.Context) bool
-    IsStd(ctx context.Context) bool
+    IsClosed() bool
+    // ... plus SetVBuf; see vm/io_provider.go for the full interface
 }
 
 type LuaIoCaps struct {
@@ -98,7 +97,10 @@ if err := v.SetIoProvider(ioProvider); err != nil {
 }
 ```
 
-- Names must resolve inside the root, symlinks followed (best effort, not a security boundary for hostile code)
+- Refuses names that resolve outside the root, through `..` or a symlink
+- `ioProvider.AllowRoot(dir)` admits another readable directory; an empty root admits nothing
+- Has no standard streams: `io.stdin`, `io.stdout` and `io.stderr` are nil, and `print()` still works
+- Is best effort, not a security boundary for hostile code
 - Only allows `"r"` and `"rb"` modes (read-only)
 
 ### DefaultOsProvider
