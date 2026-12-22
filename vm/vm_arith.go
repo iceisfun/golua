@@ -49,6 +49,15 @@ func shiftLeft(x, y int64) int64 {
 	return x << uint(y)
 }
 
+// asFloats converts two numbers to floats, as arithmetic on mixed operands and
+// any division does. ok is false unless both are numbers.
+func asFloats(v1, v2 *Value) (f1, f2 float64, ok bool) {
+	if !v1.IsNumber() || !v2.IsNumber() {
+		return 0, 0, false
+	}
+	return v1.AsFloat(), v2.AsFloat(), true
+}
+
 // arithInst runs a register-register arithmetic instruction whose operands the
 // dispatch loop has no inline path for.
 func (vm *VM) arithInst(frame *callFrame, inst compiler.Instruction) error {
