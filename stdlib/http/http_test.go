@@ -576,3 +576,31 @@ func TestPostSharedTableBody(t *testing.T) {
 		t.Errorf("body = %s, want %s", got, want)
 	}
 }
+
+// hostTable is a LuaTable implemented by a struct value. Its type is
+// comparable, but its values are only if the one in tag is.
+type hostTable struct {
+	*vm.Table
+	tag any
+}
+
+// A host table that Go cannot hash is encoded like any other, and a cycle
+// through it still ends in an error.
+func TestTableToJSONUnhashableHostTable(t *testing.T) {
+	for _, tag := range []any{nil, "x", []int{1}, map[string]int{}, [1]any{[]int{1}}} {
+		inner := hostTable{vm.NewEmptyTable(), tag}
+		inner.SetString("a", vm.NewInt(1))
+		outer := vm.NewEmptyTable()
+		outer.SetInt(1, vm.NewTable(inner))
+		outer.SetInt(2, vm.NewTable(inner))
+		got, err := luaTableToJSON(outer)
+		if want := `[{"a":1},{"a":1}]`; err != nil || string(got) != want {
+			t.Errorf("tag %T: got %s, %v; want %s", tag, got, err, want)
+		}
+
+		inner.SetString("self", vm.NewTable(inner))
+		if _, err := luaTableToJSON(inner); err == nil {
+			t.Errorf("tag %T: no error for a cyclic table", tag)
+		}
+	}
+}

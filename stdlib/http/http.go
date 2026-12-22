@@ -269,9 +269,10 @@ func (e *jsonEncoder) table(tbl vm.LuaTable) (any, error) {
 	}
 	e.depth++
 	defer func() { e.depth-- }()
-	// A host LuaTable implementation need not be comparable; the depth limit
+	// A host LuaTable implementation need not be hashable, which can depend on
+	// what its interface fields hold and not only on its type. The depth limit
 	// still stops a cycle through one.
-	if reflect.TypeOf(tbl).Comparable() {
+	if rv := reflect.ValueOf(tbl); rv.Type().Comparable() && rv.Comparable() {
 		if e.path[tbl] {
 			return nil, errors.New("cyclic table")
 		}
