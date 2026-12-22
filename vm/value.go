@@ -682,6 +682,48 @@ func (v Value) ToBool() bool {
 	return true
 }
 
+// numberBufLen holds the text of any number: an int64 needs 20 bytes and a
+// %.17g float with its sign, point and exponent 24.
+const numberBufLen = 32
+
+// appendNumber appends the text String would return for a number value.
+func appendNumber(dst []byte, v Value) []byte {
+	if v.typ == typeInt {
+		return strconv.AppendInt(dst, v.ival(), 10)
+	}
+	return appendFloat(dst, v.fval())
+}
+
+// appendFloat appends the Lua text of a float.
+func appendFloat(dst []byte, f float64) []byte {
+	if math.IsInf(f, 1) {
+		return append(dst, "inf"...)
+	}
+	if math.IsInf(f, -1) {
+		return append(dst, "-inf"...)
+	}
+	if math.IsNaN(f) {
+		if math.Signbit(f) {
+			return append(dst, "-nan"...)
+		}
+		return append(dst, "nan"...)
+	}
+	// Lua 5.5 shortest round-trip: first try %.15g, then %.17g if
+	// parsing back gives a different value. Append ".0" when the
+	// result looks like a plain integer (no '.' or exponent).
+	start := len(dst)
+	dst = strconv.AppendFloat(dst, f, 'g', 15, 64)
+	if check, err := strconv.ParseFloat(string(dst[start:]), 64); err != nil || check != f {
+		dst = strconv.AppendFloat(dst[:start], f, 'g', 17, 64)
+	}
+	for _, c := range dst[start:] {
+		if c == '.' || c == 'e' || c == 'E' {
+			return dst
+		}
+	}
+	return append(dst, ".0"...)
+}
+
 // String returns a string representation of the value.
 func (v Value) String() string {
 	switch v.typ {
@@ -693,32 +735,10 @@ func (v Value) String() string {
 		}
 		return "false"
 	case typeInt:
-		return fmt.Sprintf("%d", v.ival())
+		return strconv.FormatInt(v.ival(), 10)
 	case typeFloat:
-		f := v.fval()
-		if math.IsInf(f, 1) {
-			return "inf"
-		}
-		if math.IsInf(f, -1) {
-			return "-inf"
-		}
-		if math.IsNaN(f) {
-			if math.Signbit(f) {
-				return "-nan"
-			}
-			return "nan"
-		}
-		// Lua 5.5 shortest round-trip: first try %.15g, then %.17g if
-		// parsing back gives a different value. Append ".0" when the
-		// result looks like a plain integer (no '.' or exponent).
-		s := fmt.Sprintf("%.15g", f)
-		if check, err := strconv.ParseFloat(s, 64); err != nil || check != f {
-			s = fmt.Sprintf("%.17g", f)
-		}
-		if !strings.ContainsAny(s, ".eE") {
-			s += ".0"
-		}
-		return s
+		var buf [numberBufLen]byte
+		return string(appendFloat(buf[:0], v.fval()))
 	case typeString:
 		return v.asString()
 	case typeTable:
