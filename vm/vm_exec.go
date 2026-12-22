@@ -951,7 +951,7 @@ mainLoop:
 				a, b, c := inst.A(), inst.B(), inst.C()
 				v := vm.stack[frame.base+b]
 				kv := consts[c]
-				result, err := vm.bitwiseK(op, v, kv, b)
+				result, err := vm.bitwiseK(op, v, kv, b, constIsLeft(code, pc))
 				if err != nil {
 					return nil, err
 				}
@@ -960,32 +960,28 @@ mainLoop:
 					frame.pc++ // no metamethod ran: skip the MMBINK
 				}
 
-			case compiler.OP_SHLI:
-				a, b := inst.A(), inst.B()
-				sc := inst.SC()
-				v := vm.stack[frame.base+b]
-				if !v.IsString() {
+			case compiler.OP_SHRI:
+				if v := regs[inst.B()]; !v.IsString() {
 					if i, ok := v.ToInt(); ok {
-						if sc < 0 {
-							vm.stack[frame.base+a] = NewInt(i << uint(-sc))
-						} else {
-							vm.stack[frame.base+a] = NewInt(int64(uint64(i) >> uint(sc)))
-						}
-					} else if v.IsNumber() {
-						return nil, vm.runtimeErrorForNumber(b)
+						regs[inst.A()].setInt(shiftLeft(i, -int64(inst.SC())))
+						pc++ // skip the MMBINI, as reference does on success
+						continue
 					}
 				}
+				if err := vm.shiftImmMeta(frame, inst); err != nil {
+					return nil, err
+				}
 
-			case compiler.OP_SHRI:
-				a, b := inst.A(), inst.B()
-				sc := inst.SC()
-				v := vm.stack[frame.base+b]
-				if !v.IsString() {
+			case compiler.OP_SHLI:
+				if v := regs[inst.B()]; !v.IsString() {
 					if i, ok := v.ToInt(); ok {
-						vm.stack[frame.base+a] = NewInt(int64(sc) << uint(i))
-					} else if v.IsNumber() {
-						return nil, vm.runtimeErrorForNumber(b)
+						regs[inst.A()].setInt(shiftLeft(int64(inst.SC()), i))
+						pc++ // skip the MMBINI, as reference does on success
+						continue
 					}
+				}
+				if err := vm.shiftImmMeta(frame, inst); err != nil {
+					return nil, err
 				}
 
 			case compiler.OP_ADD:
@@ -1121,47 +1117,7 @@ mainLoop:
 				}
 
 			case compiler.OP_MMBIN, compiler.OP_MMBINI, compiler.OP_MMBINK:
-				if op == compiler.OP_MMBINI {
-					a := inst.A()
-					sb := inst.SB()
-					tag := decodeBytecodeMetamethodTag(inst.C())
-					left := vm.stack[frame.base+a]
-					right := NewInt(int64(sb))
-					if inst.K() == 1 {
-						left, right = right, left
-					}
-					skip := false
-					switch tag {
-					case compiler.TM_ADD, compiler.TM_SUB, compiler.TM_MUL, compiler.TM_MOD, compiler.TM_POW, compiler.TM_DIV, compiler.TM_IDIV:
-						skip = left.IsNumber() && right.IsNumber()
-					case compiler.TM_BAND, compiler.TM_BOR, compiler.TM_BXOR, compiler.TM_SHL, compiler.TM_SHR:
-						_, ok1 := left.ToInt()
-						_, ok2 := right.ToInt()
-						skip = !left.IsString() && !right.IsString() && ok1 && ok2
-					}
-					if skip {
-						break
-					}
-					mmName := tag.String()
-					mm := vm.getArithMetamethod(left, right, mmName)
-					if mm.IsNil() {
-						if tag == compiler.TM_SHL || tag == compiler.TM_SHR || tag == compiler.TM_BAND || tag == compiler.TM_BOR || tag == compiler.TM_BXOR {
-							if !left.IsNumber() {
-								return nil, vm.runtimeError("attempt to perform bitwise operation on a %s value%s", vm.ObjTypeName(left), vm.varInfo(a))
-							}
-							return nil, vm.runtimeError("attempt to perform bitwise operation on a %s value", vm.ObjTypeName(right))
-						}
-						if !left.IsNumber() {
-							return nil, vm.runtimeError("attempt to perform arithmetic on a %s value%s", vm.ObjTypeName(left), vm.varInfo(a))
-						}
-						return nil, vm.runtimeError("attempt to perform arithmetic on a %s value", vm.ObjTypeName(right))
-					}
-					result, err := vm.callMetamethod(MetaEvent(mmName), mm, left, right)
-					if err != nil {
-						return nil, err
-					}
-					vm.stack[frame.base+a] = result
-				}
+				// The arithmetic instruction before has run the metamethod.
 
 			case compiler.OP_UNM:
 				a, b := inst.A(), inst.B()
@@ -1454,7 +1410,7 @@ mainLoop:
 					cond = v.fval() < float64(inst.SB())
 					goto condJump
 				}
-				res, err := vm.lessThan(*v, NewInt(int64(inst.SB())))
+				res, err := vm.lessThan(*v, compareImmediate(inst))
 				if err != nil {
 					return nil, err
 				}
@@ -1470,7 +1426,7 @@ mainLoop:
 					cond = v.fval() <= float64(inst.SB())
 					goto condJump
 				}
-				res, err := vm.lessEqual(*v, NewInt(int64(inst.SB())))
+				res, err := vm.lessEqual(*v, compareImmediate(inst))
 				if err != nil {
 					return nil, err
 				}
@@ -1486,7 +1442,7 @@ mainLoop:
 					cond = v.fval() > float64(inst.SB())
 					goto condJump
 				}
-				res, err := vm.lessThan(NewInt(int64(inst.SB())), *v)
+				res, err := vm.lessThan(compareImmediate(inst), *v)
 				if err != nil {
 					return nil, err
 				}
@@ -1502,7 +1458,7 @@ mainLoop:
 					cond = v.fval() >= float64(inst.SB())
 					goto condJump
 				}
-				res, err := vm.lessEqual(NewInt(int64(inst.SB())), *v)
+				res, err := vm.lessEqual(compareImmediate(inst), *v)
 				if err != nil {
 					return nil, err
 				}
@@ -2444,6 +2400,16 @@ func (vm *VM) skipUnless(res bool, inst compiler.Instruction) {
 	if res != (inst.K() == 1) {
 		vm.callStack[len(vm.callStack)-1].pc++
 	}
+}
+
+// compareImmediate returns the immediate operand of an order comparison. Its C
+// operand, which only chunks from reference Lua set, says that the source had a
+// float; that matters to a metamethod.
+func compareImmediate(inst compiler.Instruction) Value {
+	if inst.C() != 0 {
+		return NewFloat(float64(inst.SB()))
+	}
+	return NewInt(int64(inst.SB()))
 }
 
 // ensureStack grows the VM stack to hold at least n slots.

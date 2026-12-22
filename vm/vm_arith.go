@@ -9,7 +9,7 @@ import (
 // decodeBytecodeMetamethodTag returns the MetamethodTag stored in the C field
 // of an OP_MMBIN* instruction. By this point the tag is always in GoLua's
 // ordinal space: locally compiled chunks emit raw TM_* ordinals, and Lua 5.4
-// reference chunks are translated at undump time (see undump.go). Previously
+// reference chunks are translated at undump time. Previously
 // this function subtracted 6 for any raw >= 6, which collided with our own
 // TM_IDIV (ordinal 6) and caused idiv frames to be labelled 'add' in
 // tracebacks.
@@ -74,11 +74,19 @@ func (vm *VM) arithInst(frame *callFrame, inst compiler.Instruction) error {
 	return nil
 }
 
+// constIsLeft reports whether the constant of the register-constant instruction
+// before pc was the left operand in the source. Reference Lua swaps the operands
+// of commutative operators to use such an instruction, and tells the MMBINK that
+// follows, for a metamethod has to see them in their original order.
+func constIsLeft(code []compiler.Instruction, pc int) bool {
+	return pc < len(code) && code[pc].OpCode() == compiler.OP_MMBINK && code[pc].K() == 1
+}
+
 // arithKInst is arithInst for a register-constant instruction.
 func (vm *VM) arithKInst(frame *callFrame, inst compiler.Instruction, consts []Value) error {
 	b := inst.B()
 	v := vm.stack[frame.base+b]
-	result, err := vm.arithK(inst.OpCode(), v, consts[inst.C()], b)
+	result, err := vm.arithK(inst.OpCode(), v, consts[inst.C()], b, constIsLeft(frame.closure.Proto.Code, frame.pc))
 	if err != nil {
 		return err
 	}
@@ -193,9 +201,10 @@ func (vm *VM) arith(op compiler.OpCode, v1, v2 Value, regB, regC int) (Value, er
 	return Nil, vm.runtimeError("attempt to perform arithmetic on a %s value%s", vm.ObjTypeName(v2), vm.varInfo(regC))
 }
 
-// arithK performs a register-constant arithmetic operation.
+// arithK performs a register-constant arithmetic operation. With kvIsLeft, a
+// metamethod gets the constant first.
 // Lua 5.4.6+: strings are NOT coerced at the VM level.
-func (vm *VM) arithK(op compiler.OpCode, v, kv Value, regB int) (Value, error) {
+func (vm *VM) arithK(op compiler.OpCode, v, kv Value, regB int, kvIsLeft bool) (Value, error) {
 	// Float fast path: both operands are already floats
 	if v.typ == typeFloat && kv.typ == typeFloat {
 		n1, n2 := v.fval(), kv.fval()
@@ -280,8 +289,12 @@ func (vm *VM) arithK(op compiler.OpCode, v, kv Value, regB int) (Value, error) {
 
 	// Try metamethods
 	mmName := vm.arithMetamethod(op)
-	if mm := vm.getArithMetamethod(v, kv, mmName); !mm.IsNil() {
-		result, err := vm.callMetamethod(MetaEvent(mmName), mm, v, kv)
+	left, right := v, kv
+	if kvIsLeft {
+		left, right = kv, v
+	}
+	if mm := vm.getArithMetamethod(left, right, mmName); !mm.IsNil() {
+		result, err := vm.callMetamethod(MetaEvent(mmName), mm, left, right)
 		if err != nil {
 			return Nil, err
 		}
@@ -365,8 +378,9 @@ func (vm *VM) bitwise(op compiler.OpCode, v1, v2 Value, regB, regC int) (Value, 
 	return Nil, vm.runtimeError("attempt to perform bitwise operation on a %s value%s", vm.ObjTypeName(v2), vm.varInfo(regC))
 }
 
-// bitwiseK performs a register-constant bitwise operation.
-func (vm *VM) bitwiseK(op compiler.OpCode, v, kv Value, regB int) (Value, error) {
+// bitwiseK performs a register-constant bitwise operation. With kvIsLeft, a
+// metamethod gets the constant first.
+func (vm *VM) bitwiseK(op compiler.OpCode, v, kv Value, regB int, kvIsLeft bool) (Value, error) {
 	// Lua 5.4: bitwise ops do NOT coerce strings
 	var i1, i2 int64
 	var ok1, ok2 bool
@@ -391,8 +405,12 @@ func (vm *VM) bitwiseK(op compiler.OpCode, v, kv Value, regB int) (Value, error)
 
 	// Try metamethods
 	mmName := vm.bitwiseMetamethod(op)
-	if mm := vm.getArithMetamethod(v, kv, mmName); !mm.IsNil() {
-		return vm.callMetamethod(MetaEvent(mmName), mm, v, kv)
+	left, right := v, kv
+	if kvIsLeft {
+		left, right = kv, v
+	}
+	if mm := vm.getArithMetamethod(left, right, mmName); !mm.IsNil() {
+		return vm.callMetamethod(MetaEvent(mmName), mm, left, right)
 	}
 
 	// Match Lua 5.4 luaT_trybinTM ordering: if both operands are numbers,
@@ -408,6 +426,33 @@ func (vm *VM) bitwiseK(op compiler.OpCode, v, kv Value, regB int) (Value, error)
 		return Nil, vm.runtimeError("attempt to perform bitwise operation on a %s value%s", vm.ObjTypeName(v), vm.varInfo(regB))
 	}
 	return Nil, vm.runtimeError("attempt to perform bitwise operation on a %s value", vm.ObjTypeName(kv))
+}
+
+// shiftImmMeta runs the metamethod for a shift with an immediate operand, which
+// the MMBINI that follows describes, and stores its result.
+func (vm *VM) shiftImmMeta(frame *callFrame, inst compiler.Instruction) error {
+	b := inst.B()
+	v := vm.stack[frame.base+b]
+	if code := frame.closure.Proto.Code; frame.pc < len(code) && code[frame.pc].OpCode() == compiler.OP_MMBINI {
+		mmbini := code[frame.pc]
+		left, right := v, NewInt(int64(mmbini.SB()))
+		if mmbini.K() == 1 {
+			left, right = right, left
+		}
+		mmName := decodeBytecodeMetamethodTag(mmbini.C()).String()
+		if mm := vm.getArithMetamethod(left, right, mmName); !mm.IsNil() {
+			result, err := vm.callMetamethod(MetaEvent(mmName), mm, left, right)
+			if err != nil {
+				return err
+			}
+			vm.stack[frame.base+inst.A()] = result
+			return nil
+		}
+	}
+	if v.IsNumber() {
+		return vm.runtimeErrorForNumber(b)
+	}
+	return vm.runtimeError("attempt to perform bitwise operation on a %s value%s", vm.ObjTypeName(v), vm.varInfo(b))
 }
 
 // bitwiseMetamethod returns the metamethod name for a bitwise opcode

@@ -76,7 +76,7 @@ func firstString(t *testing.T, res []vm.Value) string {
 //
 // These opcodes (EQI/EQK/LTI/LEI/GTI/GEI) were dispatched by the VM but never
 // emitted by the compiler, so their implementations had never been exercised.
-// A sibling pair (OP_SHLI/OP_SHRI) is implemented swapped relative to the
+// A sibling pair (OP_SHLI/OP_SHRI) once was implemented swapped relative to the
 // opcode table for exactly that reason, so every immediate compare is proven
 // here from a HAND-BUILT prototype — no compiler involvement — before the
 // compiler is allowed to emit it.

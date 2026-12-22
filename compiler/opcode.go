@@ -26,7 +26,8 @@ import "fmt"
 // OpCode is a 7-bit Lua VM opcode.
 type OpCode byte
 
-// Instruction set — order matches Lua 5.4's opcode numbering (ORDER OP).
+// Instruction set — order matches Lua 5.4's opcode numbering (ORDER OP) up to
+// OP_VARARG. Binary chunks use that numbering throughout; see ToLua54.
 // Each opcode comment shows its format and semantics in Lua register notation.
 // R[x] = register x, K[x] = constant x, UpValue[x] = upvalue x.
 const (
@@ -70,8 +71,8 @@ const (
 	OP_BORK  // A B C   R[A] := R[B] | K[C]
 	OP_BXORK // A B C   R[A] := R[B] ~ K[C]
 
-	OP_SHLI // A B sC  R[A] := sC << R[B]
 	OP_SHRI // A B sC  R[A] := R[B] >> sC
+	OP_SHLI // A B sC  R[A] := sC << R[B]
 
 	OP_ADD  // A B C   R[A] := R[B] + R[C]
 	OP_SUB  // A B C   R[A] := R[B] - R[C]
@@ -146,7 +147,7 @@ const (
 
 	// NumOps is the total number of opcodes. It is a sentinel value used to size
 	// the opProperties table and must remain the final constant in the OpCode
-	// enumeration. Matches Lua 5.4.6 opcode count.
+	// enumeration.
 	NumOps // sentinel → total number of opcodes
 )
 
@@ -226,8 +227,8 @@ var opProperties = [NumOps]opProp{
 	OP_BANDK:      {IABC, "BANDK"},
 	OP_BORK:       {IABC, "BORK"},
 	OP_BXORK:      {IABC, "BXORK"},
-	OP_SHLI:       {IABC, "SHLI"},
 	OP_SHRI:       {IABC, "SHRI"},
+	OP_SHLI:       {IABC, "SHLI"},
 	OP_ADD:        {IABC, "ADD"},
 	OP_SUB:        {IABC, "SUB"},
 	OP_MUL:        {IABC, "MUL"},
@@ -311,7 +312,8 @@ func (op OpCode) Valid() bool {
 
 // MetamethodTag identifies which metamethod to invoke when operands don't
 // support an arithmetic or comparison operation directly. Used by OP_MMBIN,
-// OP_MMBINI, and OP_MMBINK. The ordinals match Lua 5.4's TM_* enum in ltm.h.
+// OP_MMBINI, and OP_MMBINK. The arithmetic tags are in the order of Lua 5.4's
+// TM_* enum in ltm.h, but start at 0; see MetamethodTagFromLua54.
 type MetamethodTag int
 
 const (
