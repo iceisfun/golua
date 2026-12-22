@@ -710,8 +710,10 @@ func (c *compiler) lastEmittedLine() int {
 //
 // The boolean outcomes of an expression are loaded in the same way, so the
 // instructions compileLogical ends with are all moved, and with them the load
-// of the last operand in front of them.
-func (c *compiler) fixDischargedLine(line int) {
+// of the last operand in front of them. That load stays where it is if it was
+// emitted before the operator was read (see earlyLoadLine). expr is the
+// expression the instructions belong to.
+func (c *compiler) fixDischargedLine(expr ast.Expr, line int) {
 	fs := c.fs
 	code := fs.proto.Code
 	pc := fs.pc() - 1
@@ -729,7 +731,7 @@ func (c *compiler) fixDischargedLine(line int) {
 		return
 	}
 	op := OpCode(fs.proto.Code[pc] & 0x7F)
-	if isDischargeOp(op) {
+	if isDischargeOp(op) && c.earlyLoadLine(expr) == 0 {
 		fs.fixLineAt(pc, line)
 	}
 }

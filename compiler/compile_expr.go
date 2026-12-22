@@ -308,6 +308,9 @@ func (c *compiler) compileExprStep(expr ast.Expr, reg int, pend *[]pendItem) {
 			return
 		}
 		c.compileExprToReg(e.Inner, reg)
+		if _, nested := e.Inner.(*ast.ParenExpr); !nested { // the innermost ')' decides
+			c.fixEarlyLoad(c.earlyLoadLine(e))
+		}
 
 	case *ast.VarArgExpr: // e.g. ... — single vararg result
 		if !fs.proto.IsVarArg {
@@ -491,6 +494,51 @@ func unparen(expr ast.Expr) ast.Expr {
 			return expr
 		}
 		expr = p.Inner
+	}
+}
+
+// earlyLoadLine returns the line of the load of expr's value if reference Lua
+// emits it before it reads the token that follows expr, or 0 if the load waits
+// for that token. The reference calls luaK_dischargevars at every ')' and after
+// the right operand of every operator, which loads a pending index, global or
+// upvalue there and then. The value of an and/or expression is that of its last
+// operand, and what encloses that operand most closely decides.
+func (c *compiler) earlyLoadLine(expr ast.Expr) int {
+	var enclosing ast.Expr
+	for {
+		switch e := expr.(type) {
+		case *ast.ParenExpr:
+			enclosing, expr = e, e.Inner
+			continue
+		case *ast.BinopExpr:
+			if e.Op == "and" || e.Op == "or" {
+				enclosing, expr = e, e.Right
+				continue
+			}
+			return 0
+		case *ast.FieldExpr, *ast.IndexExpr:
+		case *ast.NameExpr:
+			if _, inlined := lookupInlinedAny(c.fs, e.Name); inlined {
+				return 0
+			}
+			if _, local := c.fs.lookupLocal(e.Name); local {
+				return 0
+			}
+		default:
+			return 0
+		}
+		if enclosing == nil {
+			return 0
+		}
+		return exprEndLine(enclosing)
+	}
+}
+
+// fixEarlyLoad puts the last instruction, the load of a value, on line, as
+// returned by earlyLoadLine.
+func (c *compiler) fixEarlyLoad(line int) {
+	if line > 0 {
+		c.fs.fixLineAt(c.fs.pc()-1, line)
 	}
 }
 
@@ -1081,12 +1129,12 @@ func (c *compiler) compileBinop(e *ast.BinopExpr, reg int, pend *[]pendItem) {
 			leftReg := fs.reserveReg()
 			if spineLink(e.Left) {
 				c.deferLeft(e.Left, leftReg, pend, func() {
-					c.finishBinopImmediate(reg, leftReg, imm, TM_ADD, line)
+					c.finishBinopImmediate(e.Left, reg, leftReg, imm, TM_ADD, line)
 				})
 				return
 			}
 			c.compileExprToReg(e.Left, leftReg)
-			c.finishBinopImmediate(reg, leftReg, imm, TM_ADD, line)
+			c.finishBinopImmediate(e.Left, reg, leftReg, imm, TM_ADD, line)
 			return
 		}
 		if imm, ok := smallIntConst(e.Left); ok {
@@ -1123,12 +1171,12 @@ func (c *compiler) compileBinop(e *ast.BinopExpr, reg int, pend *[]pendItem) {
 			leftReg := fs.reserveReg()
 			if spineLink(e.Left) {
 				c.deferLeft(e.Left, leftReg, pend, func() {
-					c.finishBinopImmediate(reg, leftReg, imm, TM_SUB, line)
+					c.finishBinopImmediate(e.Left, reg, leftReg, imm, TM_SUB, line)
 				})
 				return
 			}
 			c.compileExprToReg(e.Left, leftReg)
-			c.finishBinopImmediate(reg, leftReg, imm, TM_SUB, line)
+			c.finishBinopImmediate(e.Left, reg, leftReg, imm, TM_SUB, line)
 			return
 		}
 	}
@@ -1187,7 +1235,7 @@ func (c *compiler) compileBinop(e *ast.BinopExpr, reg int, pend *[]pendItem) {
 // finishBinopTemp completes a binop whose left operand was discharged into a
 // temporary because the target register holds a live local.
 func (c *compiler) finishBinopTemp(e *ast.BinopExpr, reg, base, leftReg, line int) {
-	c.fixDischargedLine(line)
+	c.fixDischargedLine(e.Left, line)
 	// A call/constructor operand leaves freeReg inflated past its own result
 	// slot; reclaim so the right operand lands just above it (same per-operand
 	// reset as compileConcat).
@@ -1198,7 +1246,7 @@ func (c *compiler) finishBinopTemp(e *ast.BinopExpr, reg, base, leftReg, line in
 // finishBinopInPlace completes a binop whose left operand was discharged into
 // the target register itself.
 func (c *compiler) finishBinopInPlace(e *ast.BinopExpr, reg, base, line int) {
-	c.fixDischargedLine(line)
+	c.fixDischargedLine(e.Left, line)
 	// Reclaim call/constructor inflation (see above). base >= reg+1 here
 	// because compileExprStep's preamble reserved reg before dispatch.
 	c.fs.freeReg = base
@@ -1220,8 +1268,8 @@ func (c *compiler) emitBinopImmediate(reg, leftReg, imm int, mm MetamethodTag, l
 
 // finishBinopImmediate completes an immediate-form binop whose left operand was
 // discharged into a temporary at leftReg.
-func (c *compiler) finishBinopImmediate(reg, leftReg, imm int, mm MetamethodTag, line int) {
-	c.fixDischargedLine(line)
+func (c *compiler) finishBinopImmediate(left ast.Expr, reg, leftReg, imm int, mm MetamethodTag, line int) {
+	c.fixDischargedLine(left, line)
 	c.emitBinopImmediate(reg, leftReg, imm, mm, line)
 	c.fs.freeReg = leftReg
 }
@@ -1397,7 +1445,7 @@ func (c *compiler) compileComparisonTest(e *ast.BinopExpr, invertSense bool, opL
 	base := fs.freeReg
 	leftReg, leftTmp := c.operandToReg(e.Left)
 	if leftTmp {
-		c.fixDischargedLine(e.P.Line)
+		c.fixDischargedLine(e.Left, e.P.Line)
 	}
 	rightReg, _ := c.operandToReg(e.Right)
 
@@ -1466,7 +1514,7 @@ func (c *compiler) tryComparisonImmediate(e *ast.BinopExpr, invertSense bool, op
 			base := fs.freeReg
 			reg, tmp := c.operandToReg(regExpr)
 			if tmp && regExpr == e.Left {
-				c.fixDischargedLine(e.P.Line)
+				c.fixDischargedLine(e.Left, e.P.Line)
 			}
 			fs.emit(ABC(OP_EQI, reg, imm+OffsetSC, 0, k), opLine)
 			fs.freeReg = base
@@ -1482,7 +1530,7 @@ func (c *compiler) tryComparisonImmediate(e *ast.BinopExpr, invertSense bool, op
 			base := fs.freeReg
 			reg, tmp := c.operandToReg(regExpr)
 			if tmp && regExpr == e.Left {
-				c.fixDischargedLine(e.P.Line)
+				c.fixDischargedLine(e.Left, e.P.Line)
 			}
 			fs.emit(ABC(OP_EQK, reg, kidx, 0, k), opLine)
 			fs.freeReg = base
@@ -1505,7 +1553,7 @@ func (c *compiler) tryComparisonImmediate(e *ast.BinopExpr, invertSense bool, op
 		base := fs.freeReg
 		reg, tmp := c.operandToReg(regExpr)
 		if tmp && regExpr == e.Left {
-			c.fixDischargedLine(e.P.Line)
+			c.fixDischargedLine(e.Left, e.P.Line)
 		}
 		fs.emit(ABC(OP_EQK, reg, kidx, 0, k), opLine)
 		fs.freeReg = base
@@ -1557,7 +1605,7 @@ func (c *compiler) tryComparisonImmediate(e *ast.BinopExpr, invertSense bool, op
 	base := fs.freeReg
 	reg, tmp := c.operandToReg(regExpr)
 	if tmp && regExpr == e.Left {
-		c.fixDischargedLine(e.P.Line)
+		c.fixDischargedLine(e.Left, e.P.Line)
 	}
 	fs.emit(ABC(op, reg, imm+OffsetSC, 0, k), opLine)
 	fs.freeReg = base
@@ -1647,6 +1695,7 @@ func (c *compiler) compileLogical(expr ast.Expr, reg int) {
 
 	var notLines []int // lines of the `not`s applied to expr, outermost first
 	isTest := false    // the last operand is a comparison
+	earlyLine := c.earlyLoadLine(expr)
 descend:
 	for {
 		if c.exprDepth >= maxExprDepth {
@@ -1664,6 +1713,7 @@ descend:
 			}
 			notLines = append(notLines, exprEndLine(e))
 			expr = e.Operand
+			earlyLine = c.earlyLoadLine(expr)
 		case *ast.BinopExpr:
 			switch {
 			case e.Op == "and" || e.Op == "or":
@@ -1688,6 +1738,7 @@ descend:
 	if !isTest {
 		if len(notLines) == 0 {
 			c.compileExprToReg(expr, reg)
+			c.fixEarlyLoad(earlyLine)
 		} else if s := c.leafShape(expr); s.isConst {
 			fs.emitBool(reg, s.truthy != (len(notLines)%2 == 1), line)
 		} else {
@@ -1695,6 +1746,7 @@ descend:
 			if !inPlace {
 				opReg = scratch
 				c.compileExprToReg(expr, opReg)
+				c.fixEarlyLoad(earlyLine)
 			}
 			for i := len(notLines) - 1; i >= 0; i-- {
 				fs.emit(ABC(OP_NOT, reg, opReg, 0, 0), notLines[i])
@@ -2079,7 +2131,7 @@ func (c *compiler) compileTableConstructor(e *ast.TableConstructor, reg int) {
 			// that follows, normally on the item's own last line.)
 			flushLine := fieldStoreLine(f, line)
 			if i == lastFieldIdx {
-				c.fixDischargedLine(closeLine)
+				c.fixDischargedLine(f.Value, closeLine)
 				flushLine = closeLine
 			}
 

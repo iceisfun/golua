@@ -89,7 +89,9 @@ func (c *compiler) condJumps(cond ast.Expr, when bool, line int, value testValue
 	// Parentheses are transparent here, since every leaf below consumes
 	// exactly one value, and `not` only flips the sense of the jump.
 	var nots []int
+	orig, earlyLine := cond, 0
 	for {
+		earlyLine = c.earlyLoadLine(cond)
 		cond = unparen(cond)
 		e, ok := cond.(*ast.UnopExpr)
 		if !ok || e.Op != "not" {
@@ -104,7 +106,7 @@ func (c *compiler) condJumps(cond ast.Expr, when bool, line int, value testValue
 	if e, ok := cond.(*ast.BinopExpr); ok {
 		switch {
 		case e.Op == "and" || e.Op == "or":
-			return c.condShortCircuit(e, when, line, testValue{value.keep, nots}, jumps)
+			return c.condShortCircuit(e, when, line, testValue{keep: value.keep, nots: nots}, jumps)
 		case isComparisonOp(e.Op):
 			line = exprEndLine(e)
 			c.compileComparisonTest(e, when, line)
@@ -132,6 +134,11 @@ func (c *compiler) condJumps(cond ast.Expr, when bool, line int, value testValue
 		// anything else goes to a temporary.
 		reg = temp
 		c.compileExprToReg(cond, reg)
+		c.fixEarlyLoad(earlyLine)
+		if value.first && len(nots) == 0 || shape.isConst {
+			// Not loaded until the operator that tests it has been read.
+			c.fixDischargedLine(orig, line)
+		}
 	}
 
 	// Reference Lua folds the outermost `not` into the test and runs the
@@ -167,6 +174,9 @@ type testValue struct {
 	// be tested with TESTSET. compileLogical fills in the target register; it
 	// tells the jumps apart by that opcode.
 	keep bool
+	// first marks the first operand of an and/or chain. The others are right
+	// operands, which are loaded before the operator that follows them is read.
+	first bool
 	// nots holds the lines of the `not`s around the operand that the caller
 	// has removed (and accounted for in when), innermost first.
 	nots []int
@@ -204,7 +214,9 @@ func (c *compiler) leftOperandJumps(e *ast.BinopExpr, decisive bool, value testV
 		spine = append(spine, left)
 	}
 	last := len(spine) - 1
-	jumps = c.condJumps(spine[last].Left, decisive, spine[last].P.Line, value, jumps)
+	first := value
+	first.first = true
+	jumps = c.condJumps(spine[last].Left, decisive, spine[last].P.Line, first, jumps)
 	for i := last; i > 0; i-- {
 		jumps = c.condJumps(spine[i].Right, decisive, spine[i-1].P.Line, value, jumps)
 	}
