@@ -3,6 +3,7 @@ package stdlib
 import (
 	"context"
 	"fmt"
+	"math"
 	"runtime"
 	"sync"
 	"time"
@@ -213,6 +214,17 @@ func newCoroutine(v *vm.VM, fn vm.Value) (*Coroutine, vm.Value) {
 	return co, thread
 }
 
+// runUnder prepares a coroutine's VM, which no goroutine is running, to work for
+// v: under v's current context, limits and instruction budget. If v has been
+// terminated (it is running a <close> handler of a coroutine being reaped, say),
+// so is whatever it sets running, which must not outlive it.
+func runUnder(coVM, v *vm.VM) {
+	coVM.InheritControls(v)
+	if v.Terminated() {
+		coVM.Terminate()
+	}
+}
+
 // resumeWith hands args to the suspended coroutine and sets it running on
 // behalf of v, launching its goroutine on the first resume. It reports false if
 // the coroutine has been closed.
@@ -230,17 +242,15 @@ func (co *Coroutine) resumeWith(v *vm.VM, args []vm.Value) bool {
 	// The coroutine works for v until it yields, so it runs under v's current
 	// context and limits, not those of the VM (or the request) that created or
 	// last resumed it. Its goroutine is not running, and reads them only after
-	// it has received args.
-	co.coVM.InheritControls(v)
+	// it has received args. This also publishes our instruction consumption, so
+	// that the limit bounds the family and not each VM apart.
+	runUnder(co.coVM, v)
 	co.status = statusRunning
 	if !co.started {
 		co.started = true
 		co.reg.add(co)
 		go runCoroutine(co)
 	}
-	// Publish our instruction consumption before the coroutine picks up the
-	// shared budget, so the limit bounds the family and not each VM apart.
-	v.SyncInstructionBudget()
 	co.resumeCh <- args
 	return true
 }
@@ -374,7 +384,10 @@ func reapCoroutines(v *vm.VM, ctx context.Context) {
 // non-nil, is the caller's context: it can end the grace early but never
 // replaces it.
 //
-// The handlers run under v's limits and under a context derived from runCtx.
+// The handlers run under a context derived from runCtx and under v's limits,
+// with an instruction allowance of their own: like a cancelled context, a budget
+// that the last request used up must not cut them short. Nor must an earlier
+// Terminate of v, for the same reason.
 //
 // Returns whether the coroutine's goroutine actually stopped. A false return
 // means it is still executing Lua against state this VM family shares, so the
@@ -393,6 +406,11 @@ func reapCoroutine(v *vm.VM, co *Coroutine, runCtx context.Context, sweepDone <-
 	if reap {
 		co.coVM.InheritControls(v)
 		co.coVM.SetContext(runCtx)
+		if limits := co.coVM.GetLimits(); limits.MaxInstructions > 0 {
+			used := co.coVM.InstructionCount()
+			limits.MaxInstructions += min(used, math.MaxInt64-limits.MaxInstructions)
+			co.coVM.SetLimits(limits)
+		}
 		co.status = statusRunning
 		co.resumeChClosed = true
 	}
@@ -446,6 +464,8 @@ func reapCoroutine(v *vm.VM, co *Coroutine, runCtx context.Context, sweepDone <-
 	// doneCh that may never close nor touches a VM another goroutine is using.
 	co.abandoned = !finished
 	co.mu.Unlock()
+	// Like any other closer, account for the work of the handlers.
+	v.SyncInstructionBudget()
 	return finished
 }
 
@@ -959,7 +979,7 @@ func coWrap(v *vm.VM) int {
 					} else {
 						errVal = vm.NewString(err.Error())
 					}
-					coVM.InheritControls(v)
+					runUnder(coVM, v)
 					if closeErr := coVM.ClosePendingTBC(errVal, true); closeErr != nil {
 						err = closeErr
 					}
@@ -1159,7 +1179,7 @@ func coClose(v *vm.VM) int {
 			coVM = nil
 		}
 		if coVM != nil {
-			coVM.InheritControls(v)
+			runUnder(coVM, v)
 			var errVal vm.Value
 			if coErr != nil {
 				if le, ok := coErr.(*vm.LuaError); ok {
@@ -1219,9 +1239,9 @@ func coClose(v *vm.VM) int {
 	co.mu.Lock()
 	co.status = statusRunning
 	co.resumeChClosed = true
-	// The handlers are the closer's work: its context and limits apply, not
-	// those of whoever resumed the coroutine last.
-	co.coVM.InheritControls(v)
+	// The handlers are the closer's work: its context, limits and instruction
+	// budget apply, not those of whoever resumed the coroutine last.
+	runUnder(co.coVM, v)
 	co.mu.Unlock()
 
 	// If the coroutine goroutine is blocked on resumeCh, unblock it

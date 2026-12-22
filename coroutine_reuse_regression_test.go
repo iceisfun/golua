@@ -6,6 +6,8 @@ package golua_test
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -501,4 +503,134 @@ func TestVMCloseWakesBlockedCloseHandlers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The <close> handlers of a coroutine left over from an earlier request are
+// charged to the instruction budget as it stands when they run, not to the
+// count at which the coroutine stopped.
+func TestCloseHandlersUseCurrentInstructionBudget(t *testing.T) {
+	const create = `
+		n = 0
+		for i = 1, 450000 do end
+		co = coroutine.%s(function()
+			local x <close> = setmetatable({}, {__close = function()
+				for i = 1, 100 do n = n + 1 end
+			end})
+			for i = 1, 450000 do end
+			%s
+		end)
+		%s`
+	for _, tc := range []struct {
+		name, fn, last, start string
+		close                 string // empty: VM.Close
+		want                  string
+	}{
+		{"close suspended", "create", "coroutine.yield()", "coroutine.resume(co)",
+			`return coroutine.close(co)`, "true"},
+		{"close dead", "create", "error('boom', 0)", "coroutine.resume(co)",
+			`return select(2, coroutine.close(co))`, "boom"},
+		{"wrap error", "wrap", "coroutine.yield() error('boom', 0)", "co()",
+			`return (select(2, pcall(co)):match("boom$"))`, "boom"},
+		{"VM.Close", "create", "coroutine.yield()", "coroutine.resume(co)", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v, run := reuseVM(t)
+			v.SetLimits(vm.Limits{MaxInstructions: 1000000})
+			if _, err := run(fmt.Sprintf(create, tc.fn, tc.last, tc.start)); err != nil {
+				t.Fatal(err)
+			}
+			v.ResetInstructionCount()
+			v.SetLimits(vm.Limits{MaxInstructions: 100000})
+			if tc.close == "" {
+				v.Close(context.Background())
+			} else if res, err := run(tc.close); err != nil {
+				t.Fatal(err)
+			} else if len(res) != 1 || res[0].String() != tc.want {
+				t.Errorf("got %v, want %s", res, tc.want)
+			}
+			if got := v.GetGlobal("n").String(); got != "100" {
+				t.Errorf("handler stopped after %s of 100 iterations", got)
+			}
+		})
+	}
+
+	// The handlers still count against the closer's budget.
+	t.Run("bounded", func(t *testing.T) {
+		v, run := reuseVM(t)
+		v.SetLimits(vm.Limits{MaxInstructions: 10000})
+		if _, err := run(`
+			for i = 1, 1000 do
+				local co = coroutine.create(function()
+					local x <close> = setmetatable({}, {__close = function() for i = 1, 100 do end end})
+					coroutine.yield()
+				end)
+				coroutine.resume(co)
+				coroutine.close(co)
+			end`); err == nil || !strings.Contains(err.Error(), "instruction limit exceeded") {
+			t.Errorf("err = %v, want the instruction limit", err)
+		}
+	})
+}
+
+// VM.Close lets <close> handlers finish whatever stopped the last script, but
+// still bounds each of them by the instruction limit.
+func TestVMCloseRunsHandlersOfStoppedVM(t *testing.T) {
+	const create = `
+		n = 0
+		for i = 1, 3 do
+			coroutine.wrap(function()
+				local x <close> = setmetatable({}, {__close = function()
+					for i = 1, %s do n = n + 1 end
+				end})
+				coroutine.yield()
+			end)()
+		end`
+
+	t.Run("terminated", func(t *testing.T) {
+		v, run := reuseVM(t)
+		if _, err := run(fmt.Sprintf(create, "100")); err != nil {
+			t.Fatal(err)
+		}
+		v.Terminate()
+		v.Close(context.Background())
+		if got := v.GetGlobal("n").String(); got != "300" {
+			t.Errorf("n = %s, want 300", got)
+		}
+	})
+
+	t.Run("budget used up", func(t *testing.T) {
+		v, run := reuseVM(t)
+		v.SetLimits(vm.Limits{MaxInstructions: 10000})
+		if _, err := run(fmt.Sprintf(create, "100") + ` while true do end`); err == nil {
+			t.Fatal("the instruction limit did not stop the script")
+		}
+		v.Close(context.Background())
+		if got := v.GetGlobal("n").String(); got != "300" {
+			t.Errorf("n = %s, want 300", got)
+		}
+	})
+
+	t.Run("runaway handler", func(t *testing.T) {
+		v, run := reuseVM(t)
+		v.SetLimits(vm.Limits{MaxInstructions: 10000})
+		if _, err := run(fmt.Sprintf(create, "math.huge")); err != nil {
+			t.Fatal(err)
+		}
+		v.Close(context.Background())
+		if n, _ := v.GetGlobal("n").ToInt(); n < 3*9000 || n > 3*11000 {
+			t.Errorf("n = %d, want about 10000 per handler", n)
+		}
+	})
+
+	t.Run("unlimited budget", func(t *testing.T) {
+		v, run := reuseVM(t)
+		v.SetLimits(vm.Limits{MaxInstructions: math.MaxInt64})
+		if _, err := run(fmt.Sprintf(create, "100")); err != nil {
+			t.Fatal(err)
+		}
+		v.Close(context.Background())
+		if got := v.GetGlobal("n").String(); got != "300" {
+			t.Errorf("n = %s, want 300", got)
+		}
+	})
 }
