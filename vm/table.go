@@ -224,17 +224,17 @@ func (t *Table) markDeadOther(hk any) {
 // amortized over the revivals and slot reuses of the current tombstone epoch,
 // which ends (and frees the index) when deadKeys returns to zero.
 //
-// pendingStr, when hasPending is set, is a string key whose store entry the
-// caller has *already* re-inserted (addStrKey runs after the sstr/strHash
-// insert): its slot would probe as live, so it is recognized by name instead.
-// Callers must only call this while deadKeys > 0.
-func (t *Table) buildDeadIndex(pendingStr string, hasPending bool) *deadIndex {
+// pending is the key whose storage entry the caller has *already* inserted (the
+// ordered keys slice is updated after the storage): its slot would probe as
+// live, so it is recognized by its value instead. Callers must only call this
+// while deadKeys > 0.
+func (t *Table) buildDeadIndex(pending Value) *deadIndex {
 	d := &deadIndex{}
 	found := 0
 	for i := range t.keys {
 		k := t.keys[i]
-		if hasPending && k.typ == typeString && k.asString() == pendingStr {
-			d.addStr(pendingStr)
+		if k.RawEqual(pending) {
+			d.add(k)
 		} else if _, alive := t.getKeyValue(k); !alive {
 			d.add(k)
 		} else {
@@ -262,9 +262,9 @@ func (t *Table) clearDeadTracking() {
 // Returning true means the caller must not add the key to t.keys again.
 //
 // The caller must have established that the key is not currently live in the
-// storage maps (or, for reviveDeadStr, that it was not live before the insert
-// it just performed), so a t.keys entry with an equal normalized key is
-// necessarily that key's tombstone.
+// storage maps, or was not live before the insert it just performed, so a
+// t.keys entry with an equal normalized key is necessarily that key's
+// tombstone.
 func (t *Table) reviveDeadStr(s string) bool {
 	d := t.deadTracking()
 	if d == nil {
@@ -286,7 +286,7 @@ func (t *Table) reviveDeadStr(s string) bool {
 				return true
 			}
 		}
-		d = t.buildDeadIndex(s, true)
+		d = t.buildDeadIndex(NewString(s))
 	}
 	if _, dead := d.str[s]; !dead {
 		return false
@@ -312,7 +312,7 @@ func (t *Table) reviveDeadInt(k int64) bool {
 		if len(t.keys) <= deadIndexThreshold {
 			return false
 		}
-		d = t.buildDeadIndex("", false)
+		d = t.buildDeadIndex(Value{typ: typeInt, n: uint64(k)})
 	}
 	if _, dead := d.ints[k]; !dead {
 		return false
@@ -338,7 +338,7 @@ func (t *Table) reviveDeadOther(keyValue Value, hk any) bool {
 		if len(t.keys) <= deadIndexThreshold {
 			return false
 		}
-		d = t.buildDeadIndex("", false)
+		d = t.buildDeadIndex(keyValue)
 	}
 	if d.other == nil {
 		return false
@@ -651,10 +651,13 @@ func (t *Table) ensureIntHash() map[int64]Value {
 // setIntHash inserts, updates, or deletes an integer hash entry while keeping
 // the ordered keys slice in sync.
 func (t *Table) setIntHash(k int64, value Value) {
+	// Key novelty is read off the map's length around one operation, as in
+	// setStrHash, rather than probed for separately.
 	if value.IsNil() {
 		if t.intHash != nil {
-			if _, exists := t.intHash[k]; exists {
-				delete(t.intHash, k)
+			oldLen := len(t.intHash)
+			delete(t.intHash, k)
+			if len(t.intHash) != oldLen {
 				t.deadKeys++
 				t.markDeadInt(k)
 			}
@@ -662,15 +665,14 @@ func (t *Table) setIntHash(k int64, value Value) {
 		return
 	}
 	ih := t.ensureIntHash()
-	if _, exists := ih[k]; !exists {
+	oldLen := len(ih)
+	ih[k] = value
+	if len(ih) != oldLen {
 		if !(t.deadKeys > 0 && t.reviveDeadInt(k)) {
 			t.reuseOrAppendKey(Value{typ: typeInt, n: uint64(k)})
 		}
-		ih[k] = value
 		t.maybePromoteIntKeys()
-		return
 	}
-	ih[k] = value
 }
 
 // promoteMinHash is the integer-hash population below which array promotion is
@@ -833,20 +835,22 @@ func hashKey(v Value) any {
 func (t *Table) setHash(keyValue Value, hk any, value Value) {
 	if value.IsNil() {
 		if t.hash != nil {
-			if _, exists := t.hash[hk]; exists {
-				delete(t.hash, hk)
+			oldLen := len(t.hash)
+			delete(t.hash, hk)
+			if len(t.hash) != oldLen {
 				t.deadKeys++
 				t.markDeadOther(hk)
 			}
 		}
 	} else {
 		h := t.ensureHash()
-		if _, exists := h[hk]; !exists {
+		oldLen := len(h)
+		h[hk] = value
+		if len(h) != oldLen {
 			if !(t.deadKeys > 0 && t.reviveDeadOther(keyValue, hk)) {
 				t.reuseOrAppendKey(keyValue)
 			}
 		}
-		h[hk] = value
 	}
 }
 
@@ -986,7 +990,7 @@ func (t *Table) reuseOrAppendKey(k Value) {
 				t.appendKey(k)
 				return
 			}
-			d = t.buildDeadIndex("", false)
+			d = t.buildDeadIndex(k)
 		}
 		// d.scan is a lower bound on the first tombstone, so a bulk refill
 		// walks t.keys once in total instead of once per inserted key.
