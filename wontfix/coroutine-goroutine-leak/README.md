@@ -25,7 +25,8 @@ end
 
 Coroutines that reach **dead** (run to completion or error) and coroutines that
 are explicitly **`coroutine.close()`'d** are fully reaped — both the goroutine
-and the memory. Only the *abandoned suspended* case leaks.
+and the memory — as are coroutines that were created but never resumed, which
+have no goroutine yet. Only the *abandoned suspended* case leaks.
 
 ## Why the residue won't fully go away
 
