@@ -91,6 +91,7 @@ type Table struct {
 	liveFrom  int32            // every keys slot below this is a tombstone (see firstLiveHashEntry); atomic
 	isThread  bool             // true if this table represents a coroutine thread
 	intTombs  bool             // t.keys may hold a tombstone for an integer key >= 1 (see orphanIndexTombstones)
+	keysGrown bool             // t.keys has outgrown its first allocation, so its capacity is no hint (see mapHint)
 	metatable LuaTable         // per-table metatable for operator/event overrides
 	extra     *tableExtra      // lazily allocated; holds rarely-used thread/weak state
 	kidx      unsafe.Pointer   // *keyIndex, read and written atomically; nil until a lookup needs one
@@ -612,9 +613,14 @@ func (t *Table) weakModeOf() weakTableMode {
 // skInline is the capacity of a table's inline string-key store. A table with
 // up to skInline string keys holds them in a smallStrStore (linear-scanned, no
 // hashing); the (skInline+1)-th distinct string key migrates the whole set to
-// the strHash map. 8 covers struct/record-shaped tables — e.g. an n-body body
-// has 7 fields — without ever allocating a Go map for them.
-const skInline = 8
+// the strHash map. A Go map past 8 entries costs over a kilobyte before its
+// first value, several times the inline store, so 12 keeps record-shaped tables
+// clear of it; much beyond that a lookup that misses costs more than hashing.
+const skInline = 12
+
+// skSmall is the step an un-hinted store grows to before skInline, so that a
+// record of 3 to 8 fields built by assignment does not pay for skInline slots.
+const skSmall = 8
 
 // strEntry is one slot of a table's inline string-key store.
 type strEntry struct {
@@ -631,7 +637,8 @@ type strEntry struct {
 // The store is a slice so that the very common 1-2-string-key table (e.g.
 // {left=,right=} tree nodes) pays for two slots, not skInline of them. It
 // starts at capacity 2 (or the NEWTABLE nhash hint, visible as cap(t.keys))
-// and grows straight to skInline — one realloc, never an append cascade.
+// and grows to skSmall, then skInline — two reallocs at most, never an append
+// cascade.
 // A nil store means "no inline store" (no string keys yet, or already
 // migrated to strHash); a non-nil store — even one emptied by deletions —
 // means the table is in inline mode. setStrHash relies on that distinction,
@@ -639,9 +646,28 @@ type strEntry struct {
 type smallStrStore []strEntry
 
 // find returns the index of name in the store, or -1 if absent.
+//
+// The last byte is compared before the strings are: field names of one length
+// are common in a record, and telling them apart inline saves the call into the
+// runtime that a full comparison costs. The last byte rather than the first,
+// because names in one table are likelier to share a prefix.
 func (s smallStrStore) find(name string) int {
+	if len(name) == 0 {
+		return s.findEmpty()
+	}
+	last := name[len(name)-1]
 	for i := range s {
-		if s[i].name == name {
+		if e := s[i].name; len(e) == len(name) && e[len(e)-1] == last && e == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// findEmpty is find for the empty string, which has no last byte to compare.
+func (s smallStrStore) findEmpty() int {
+	for i := range s {
+		if s[i].name == "" {
 			return i
 		}
 	}
@@ -841,16 +867,27 @@ func (t *Table) absorbHashIndices(n int) {
 	}
 }
 
+// mapHint returns the size hint for a hash map about to receive resident
+// existing entries. A constructor's hint is visible as the capacity of t.keys
+// (NEWTABLE preallocates it), so the slots still free there are entries the
+// constructor is going to add. That reading only holds while the table is
+// young: once t.keys has grown on its own (keysGrown) or holds more than a
+// record's worth of keys, its capacity says nothing about how many keys of one
+// more storage class will follow, and trusting it would give a table of
+// thousands of string keys a map of thousands of slots for its first integer
+// key. The length alone cannot tell, because t.keys empties again, capacity
+// kept, when its integer keys move to the array part.
+func (t *Table) mapHint(resident int) int {
+	if t.keysGrown || len(t.keys) > skInline {
+		return resident
+	}
+	return resident + cap(t.keys) - len(t.keys)
+}
+
 // ensureStrHash lazily initializes the string hash map.
-// Uses cap(t.keys) as a size hint when available so a constructor like
-// {a=1,b=2,c=3} (NEWTABLE preallocates keys cap=3) creates a right-sized map.
 func (t *Table) ensureStrHash() map[string]Value {
 	if t.strHash == nil {
-		if c := cap(t.keys); c > 0 {
-			t.strHash = make(map[string]Value, c)
-		} else {
-			t.strHash = make(map[string]Value)
-		}
+		t.strHash = make(map[string]Value, t.mapHint(len(t.sstr)))
 	}
 	return t.strHash
 }
@@ -858,11 +895,7 @@ func (t *Table) ensureStrHash() map[string]Value {
 // ensureHash lazily initializes the general hash map.
 func (t *Table) ensureHash() map[any]Value {
 	if t.hash == nil {
-		if c := cap(t.keys); c > 0 {
-			t.hash = make(map[any]Value, c)
-		} else {
-			t.hash = make(map[any]Value)
-		}
+		t.hash = make(map[any]Value, t.mapHint(0))
 	}
 	return t.hash
 }
@@ -870,11 +903,7 @@ func (t *Table) ensureHash() map[any]Value {
 // ensureIntHash lazily initializes the integer hash map.
 func (t *Table) ensureIntHash() map[int64]Value {
 	if t.intHash == nil {
-		if c := cap(t.keys); c > 0 {
-			t.intHash = make(map[int64]Value, c)
-		} else {
-			t.intHash = make(map[int64]Value)
-		}
+		t.intHash = make(map[int64]Value, t.mapHint(0))
 	}
 	return t.intHash
 }
@@ -1153,9 +1182,12 @@ func (t *Table) setStrHash(s string, boxedKey, value Value) {
 		}
 		if n := len(t.sstr); n < skInline {
 			if n == cap(t.sstr) {
-				// Grow straight to the full inline capacity: one realloc
-				// total (2 -> 8), never a 2 -> 4 -> 8 append cascade.
-				grown := make(smallStrStore, n, skInline)
+				// 2 -> skSmall -> skInline, never an append cascade.
+				c := skInline
+				if n < skSmall {
+					c = skSmall
+				}
+				grown := make(smallStrStore, n, c)
 				copy(grown, t.sstr)
 				// Zero the abandoned store: a co-allocated inline backing
 				// (tableBlock1/2) lives as long as the Table itself, so the
@@ -1181,15 +1213,10 @@ func (t *Table) setStrHash(s string, boxedKey, value Value) {
 	}
 	// First string key on this table: create the inline store. Most
 	// string-keyed tables only ever hold a key or two, so start at
-	// capacity 2 unless a constructor hint (NEWTABLE nhash, visible as
-	// cap(t.keys)) promises more.
-	c := 2
-	if kc := cap(t.keys); kc > c {
-		if kc > skInline {
-			kc = skInline
-		}
-		c = kc
-	}
+	// capacity 2 unless a constructor hint promises more. However much it
+	// promises, the map waits until skInline keys are really there: a
+	// table.create hint may be a guess.
+	c := min(max(t.mapHint(0), 2), skInline)
 	t.sstr = make(smallStrStore, 1, c)
 	t.sstr[0] = strEntry{name: s, val: value}
 	t.addStrKey(s, boxedKey)
@@ -1262,6 +1289,9 @@ func (t *Table) reuseOrAppendKey(k Value) {
 // is a no-op cost bounded by skInline.
 func (t *Table) appendKey(k Value) {
 	old := t.keys
+	if len(old) == cap(old) {
+		t.keysGrown = true
+	}
 	t.keys = append(t.keys, k)
 	if c := cap(old); c > 0 && c <= skInline && len(old) == c {
 		clear(old[:c])
