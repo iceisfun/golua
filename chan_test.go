@@ -465,6 +465,48 @@ func TestChan_WrapChannel(t *testing.T) {
 	}
 }
 
+// noRecvProvider withholds receiving from the default capabilities.
+type noRecvProvider struct{ *vm.DefaultChanProvider }
+
+func (p noRecvProvider) Capabilities(ctx context.Context) vm.LuaChanCaps {
+	caps := p.DefaultChanProvider.Capabilities(ctx)
+	caps.AllowRecv = false
+	return caps
+}
+
+// A host may hand a VM one channel without giving it the chan module. The
+// handle then follows the provider that made the channel.
+func TestChan_WrapChannelWithoutProvider(t *testing.T) {
+	ch := vm.NewDefaultChanProvider().NewChannel(context.Background(), 1)
+	v := vm.New()
+	stdlib.Open(v)
+	v.SetGlobal("go_ch", stdlib.WrapChannel(v, ch))
+	if _, err := v.Run(compileChunk(t, "wrap", `
+		assert(chan == nil, "chan module present without a provider")
+		go_ch:send(42)
+		local val, ok = go_ch:recv()
+		assert(val == 42 and ok == true)
+		assert(go_ch:try_send(1) and go_ch:try_recv() == 1)
+		go_ch:close()
+	`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The VM's own provider keeps deciding the methods when there is one.
+func TestChan_WrapChannelUsesVMCapabilities(t *testing.T) {
+	ch := vm.NewDefaultChanProvider().NewChannel(context.Background(), 1)
+	v := vm.New()
+	v.SetChanProvider(noRecvProvider{vm.NewDefaultChanProvider()})
+	stdlib.Open(v)
+	v.SetGlobal("go_ch", stdlib.WrapChannel(v, ch))
+	if _, err := v.Run(compileChunk(t, "wrap", `
+		assert(go_ch.send and not go_ch.recv)
+	`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // --- Provider & Safety ---
 
 func TestChan_ProvideChan(t *testing.T) {

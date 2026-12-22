@@ -68,7 +68,9 @@ func openChan(v *vm.VM) {
 	v.SetGlobal("chan", vm.NewTable(chanTable))
 }
 
-// WrapChannel creates a Lua table handle from a Go-created LuaChannel.
+// WrapChannel creates a Lua table handle from a Go-created LuaChannel. The
+// capabilities of the VM's chan provider decide which methods the handle has;
+// if the VM has no provider, those of the provider that created ch do.
 func WrapChannel(v *vm.VM, ch *vm.LuaChannel) vm.Value {
 	return makeChannelHandle(v, ch)
 }
@@ -99,7 +101,13 @@ func makeChannelHandle(v *vm.VM, ch *vm.LuaChannel) vm.Value {
 	handle.SetString(chanFieldChannel, vm.NewUserdataValueUV(ch, nil, 0))
 
 	provider := v.ChanProvider()
-	caps := provider.Capabilities(v.Context())
+	if provider == nil {
+		provider = ch.Provider()
+	}
+	var caps vm.LuaChanCaps
+	if provider != nil {
+		caps = provider.Capabilities(v.Context())
+	}
 
 	if caps.AllowSend {
 		handle.SetString("send", vm.NewNativeFunc(makeChanSend(v, ch)))

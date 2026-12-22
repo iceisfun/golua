@@ -17,6 +17,8 @@ stdlib.Open(v)
 v.SetGlobal("events", stdlib.WrapChannel(v, events))
 ```
 
+`WrapChannel` also works on a VM without a chan provider: the script gets that one channel but no `chan` table, and the provider that created the channel decides which methods the handle has.
+
 Or use the convenience function:
 
 ```go
