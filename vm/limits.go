@@ -54,14 +54,14 @@ type VMOption func(*VM)
 // WithContext returns a VMOption that sets the VM's context for cooperative cancellation.
 func WithContext(ctx context.Context) VMOption {
 	return func(v *VM) {
-		v.ctx = ctx
+		v.setContext(ctx)
 	}
 }
 
 // WithLimits returns a VMOption that sets execution limits on the VM.
 func WithLimits(limits Limits) VMOption {
 	return func(v *VM) {
-		v.limits = limits
+		v.setLimits(limits)
 	}
 }
 

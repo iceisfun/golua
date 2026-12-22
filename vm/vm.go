@@ -138,7 +138,9 @@ type VM struct {
 	msgHandlerDepth int
 
 	// Execution control
-	ctx           context.Context // nil = no cancellation checking
+	ctx           context.Context // nil = no cancellation checking (set through setContext)
+	pollCtx       bool            // ctx can be cancelled, so CheckInterrupt has to look at it
+	pollLimits    bool            // limits hold something CheckInterrupt enforces (set through setLimits)
 	terminated    atomic.Bool     // Terminate() was called: unwind at the next interrupt poll
 	limits        Limits          // zero values = no limit
 	instrCount    int64           // only tracked when MaxInstructions > 0
@@ -958,8 +960,8 @@ func NewCoroutineVM(parent *VM, yieldCh, resumeCh chan []Value, coID int) *VM {
 // from, and with a happens-before edge to the goroutine that will run vm.
 func (vm *VM) InheritControls(from *VM) {
 	from.SyncInstructionBudget()
-	vm.ctx = from.ctx
-	vm.limits = from.limits
+	vm.setContext(from.ctx)
+	vm.setLimits(from.limits)
 	vm.SyncInstructionBudget()
 	vm.callDepthBase = min(vm.callDepthBase, from.callDepthBase+len(from.callStack))
 	vm.closeBase = from.closeBase + from.closeDepth

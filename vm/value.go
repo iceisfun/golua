@@ -138,6 +138,28 @@ func (v Value) fval() float64 { return math.Float64frombits(v.n) }
 // ival decodes the numeric word as an int64. Meaningful when typ is typeInt.
 func (v Value) ival() int64 { return int64(v.n) }
 
+// setInt stores an integer in place. The pointer word is only written when there
+// is a pointer to drop: overwriting one number with another, by far the common
+// case for a register, then needs no write barrier check.
+func (v *Value) setInt(i int64) {
+	v.typ = typeInt
+	v.n = uint64(i)
+	if v.ptr != nil {
+		v.ptr = nil
+	}
+}
+
+// setFloatBits is setInt for a float, given as math.Float64bits. (Taking the
+// float itself would put it over the inlining budget the compiler grants calls
+// in a function the size of execute.)
+func (v *Value) setFloatBits(bits uint64) {
+	v.typ = typeFloat
+	v.n = bits
+	if v.ptr != nil {
+		v.ptr = nil
+	}
+}
+
 // valueType tags the kind of Lua value stored in a Value struct.
 type valueType byte
 

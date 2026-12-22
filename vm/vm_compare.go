@@ -1,5 +1,24 @@
 package vm
 
+// rawEqual decides v1 == v2 when that takes no metamethod lookup; ok is false
+// when it may.
+func rawEqual(v1, v2 *Value) (eq, ok bool) {
+	if v1.typ != v2.typ {
+		return v1.IsNumber() && v2.IsNumber() && v1.Equal(*v2), true
+	}
+	switch v1.typ {
+	case typeNil:
+		return true, true
+	case typeBool, typeInt:
+		return v1.n == v2.n, true
+	case typeFloat:
+		return v1.fval() == v2.fval(), true
+	case typeString:
+		return v1.n == v2.n && v1.asString() == v2.asString(), true
+	}
+	return false, false
+}
+
 // equal checks for equality, handling __eq metamethod
 func (vm *VM) equal(v1, v2 Value) (bool, error) {
 	// 1. If types are different and not numbers (int/float), false

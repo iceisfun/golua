@@ -31,6 +31,55 @@ func luaNumMod(a, b float64) float64 {
 	return result
 }
 
+// shiftLeft is Lua's shift operator (lvm.c luaV_shiftl): x shifted left by y,
+// where a negative y shifts right instead and a count of 64 or more in either
+// direction clears the value. Go's shift operators already yield 0 for an
+// out-of-range count, but they have no notion of a negative one — uint(y)
+// turns a small negative count into a huge positive one.
+func shiftLeft(x, y int64) int64 {
+	if y < 0 {
+		if y <= -64 {
+			return 0
+		}
+		return int64(uint64(x) >> uint(-y))
+	}
+	if y >= 64 {
+		return 0
+	}
+	return x << uint(y)
+}
+
+// arithInst runs a register-register arithmetic instruction whose operands the
+// dispatch loop has no inline path for.
+func (vm *VM) arithInst(frame *callFrame, inst compiler.Instruction) error {
+	b, c := inst.B(), inst.C()
+	v1, v2 := vm.stack[frame.base+b], vm.stack[frame.base+c]
+	result, err := vm.arith(inst.OpCode(), v1, v2, b, c)
+	if err != nil {
+		return err
+	}
+	vm.stack[frame.base+inst.A()] = result
+	if v1.IsNumber() && v2.IsNumber() {
+		frame.pc++ // no metamethod ran: skip the MMBIN
+	}
+	return nil
+}
+
+// arithKInst is arithInst for a register-constant instruction.
+func (vm *VM) arithKInst(frame *callFrame, inst compiler.Instruction, consts []Value) error {
+	b := inst.B()
+	v := vm.stack[frame.base+b]
+	result, err := vm.arithK(inst.OpCode(), v, consts[inst.C()], b)
+	if err != nil {
+		return err
+	}
+	vm.stack[frame.base+inst.A()] = result
+	if v.IsNumber() {
+		frame.pc++ // no metamethod ran: skip the MMBINK
+	}
+	return nil
+}
+
 // arith performs a register-register arithmetic operation.
 // Lua 5.4.6+: strings are NOT coerced at the VM level; coercion is handled
 // by the string metatable's arithmetic metamethods.
@@ -279,17 +328,9 @@ func (vm *VM) bitwise(op compiler.OpCode, v1, v2 Value, regB, regC int) (Value, 
 		case compiler.OP_BXOR:
 			result = i1 ^ i2
 		case compiler.OP_SHL:
-			if i2 >= 0 {
-				result = i1 << uint(i2)
-			} else {
-				result = int64(uint64(i1) >> uint(-i2))
-			}
+			result = shiftLeft(i1, i2)
 		case compiler.OP_SHR:
-			if i2 >= 0 {
-				result = int64(uint64(i1) >> uint(i2))
-			} else {
-				result = i1 << uint(-i2)
-			}
+			result = shiftLeft(i1, -i2)
 		}
 		return NewInt(result), nil
 	}
