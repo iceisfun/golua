@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 
 	"github.com/iceisfun/golua/v2/vm"
@@ -12,6 +13,10 @@ import (
 
 // This file implements io.popen: a file-like object backed by a spawned
 // subprocess (LuaProcess). Split out of io.go.
+
+// popenOutputLimit is how far a popen'd command may write ahead of the script
+// before it blocks, the usual capacity of a pipe.
+const popenOutputLimit = 64 << 10
 
 type processReadCloser struct{ proc vm.LuaProcess }
 
@@ -45,6 +50,7 @@ func makeIoPopen(provider vm.LuaProcessProvider) vm.NativeFunc {
 		opts := vm.ProcessOptions{}
 		if mode[0] == 'r' {
 			opts.Stdout = true
+			opts.OutputLimit = popenOutputLimit
 		} else {
 			opts.Stdin = true
 		}
@@ -57,6 +63,16 @@ func makeIoPopen(provider vm.LuaProcessProvider) vm.NativeFunc {
 		pf := &popenFile{proc: proc, mode: string(mode[0])}
 		if pf.mode == "r" {
 			pf.reader = bufio.NewReader(processReadCloser{proc: proc})
+		}
+		if _, ok := proc.(vm.LuaProcessLifecycle); ok {
+			// The handle's __gc closes the pipe while the VM is alive. This is
+			// for a handle that outlives its VM, whose child would otherwise
+			// stay blocked on the pipe.
+			runtime.SetFinalizer(pf, func(f *popenFile) {
+				if !f.closed {
+					go f.closePipe()
+				}
+			})
 		}
 		v.Set(0, makeFileHandleWithClose(v, pf, popenClose, popenCloseGC))
 		return 1
@@ -177,14 +193,25 @@ func (f *popenFile) Flush(ctx context.Context) error { return nil }
 
 func (f *popenFile) SetVBuf(ctx context.Context, mode string, size int) error { return nil }
 
+// closePipe closes the host's end of the pipe, so a child that is still writing
+// gets SIGPIPE and one that is still reading gets EOF.
+func (f *popenFile) closePipe() {
+	if f.mode == "w" {
+		if !f.stdinClosed {
+			_ = f.proc.CloseStdin()
+			f.stdinClosed = true
+		}
+	} else if p, ok := f.proc.(vm.LuaProcessLifecycle); ok {
+		_ = p.CloseOutput()
+	}
+}
+
 func (f *popenFile) Close(ctx context.Context) error {
 	if f.closed {
 		return fmt.Errorf("attempt to use a closed file")
 	}
-	if f.mode == "w" && !f.stdinClosed {
-		_ = f.proc.CloseStdin()
-		f.stdinClosed = true
-	}
+	// Like pclose, close the pipe before waiting for the child.
+	f.closePipe()
 	if !f.waited {
 		f.result = f.proc.Wait()
 		f.waited = true
