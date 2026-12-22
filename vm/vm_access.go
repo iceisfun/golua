@@ -175,7 +175,8 @@ func (vm *VM) Pop() Value {
 // Provider getters/setters
 
 // SetCodeProvider sets the code provider for this VM.
-// The code provider is used by load, loadfile, and dofile to resolve and load Lua chunks.
+// The code provider is used by loadfile, dofile, require, and package.searchpath
+// to resolve and load Lua chunks.
 func (vm *VM) SetCodeProvider(provider LuaCodeProvider) error {
 	vm.codeProvider = provider
 	if err := vm.registerProvider(provider); err != nil {
