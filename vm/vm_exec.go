@@ -391,6 +391,10 @@ mainLoop:
 						regs[a] = ct.Get(key)
 						continue
 					} else {
+						if val := ct.Get(key); !val.IsNil() {
+							regs[a] = val
+							continue
+						}
 						val, err := vm.tableGet(table.ptr.(LuaTable), key)
 						if err != nil {
 							return nil, err
@@ -425,6 +429,10 @@ mainLoop:
 						regs[a] = ct.GetInt(c)
 						continue
 					} else {
+						if val := ct.GetInt(c); !val.IsNil() {
+							regs[a] = val
+							continue
+						}
 						val, err := vm.tableGetInt(table.ptr.(LuaTable), c)
 						if err != nil {
 							return nil, err
@@ -457,6 +465,9 @@ mainLoop:
 					// Fast path: concrete *Table with no metatable (avoids interface assertions)
 					if ct.metatable == nil {
 						regs[a] = ct.GetString(key)
+						continue
+					} else if val, ok := ct.indexString(key, vm.MaxMetaDepth()); ok {
+						regs[a] = val
 						continue
 					} else {
 						val, err := vm.tableGetString(table.ptr.(LuaTable), key)
@@ -670,6 +681,8 @@ mainLoop:
 					if ct.metatable == nil {
 						ct.setStringValue(consts[b], value)
 						continue
+					} else if ct.replaceString(key, value) {
+						continue // the field exists: no __newindex
 					} else {
 						if err := vm.tableSetString(table.ptr.(LuaTable), key, value); err != nil {
 							return nil, err
@@ -743,6 +756,12 @@ mainLoop:
 				table := vm.stack[frame.base+b]
 				vm.stack[frame.base+a+1] = table
 				key := proto.Constants[c].SVal
+				if ct, ok := table.ptr.(*Table); ok && table.typ == typeTable && !ct.isThread {
+					if val, ok := ct.indexString(key, vm.MaxMetaDepth()); ok {
+						regs[a] = val
+						continue
+					}
+				}
 				// A thread is backed by a *Table, but its metatable is the
 				// thread type metatable: leave it to the getMetafield path.
 				if t := table.AsTable(); t != nil && !t.IsThread() {

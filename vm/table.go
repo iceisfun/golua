@@ -1665,6 +1665,17 @@ func (t *Table) SetString(s string, value Value) {
 	t.setStrHash(s, Nil, value)
 }
 
+// replaceString assigns to an existing string key and reports whether it did.
+// It only looks where a small table keeps its fields, so false does not mean
+// the key is absent.
+func (t *Table) replaceString(s string, value Value) bool {
+	if i := t.sstr.find(s); i >= 0 && !value.IsNil() {
+		t.sstr[i].val = value
+		return true
+	}
+	return false
+}
+
 // setStringValue is SetString for callers that already hold the key in its
 // boxed Value form (e.g. the interpreter's cached constant Values); it avoids
 // re-boxing the key string when a new key is appended to t.keys. key must be

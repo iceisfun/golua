@@ -77,6 +77,32 @@ func (vm *VM) tableGetDepth(t LuaTable, key Value, depth int) (Value, error) {
 	return Nil, vm.runtimeError("'__index' chain too long; possible loop")
 }
 
+// indexString is t[key] with __index, for the case that needs neither a call nor
+// anything but ordinary tables: each __index on the way is missing or another
+// table. ok is false when it is not that simple, or takes more than depth
+// lookups; nothing has happened then, and tableGetString has to do it.
+func (t *Table) indexString(key string, depth int) (val Value, ok bool) {
+	for ; depth > 0; depth-- {
+		if val = t.GetString(key); !val.IsNil() || t.metatable == nil {
+			return val, true
+		}
+		mt, ok := t.metatable.(*Table)
+		if !ok {
+			return Nil, false
+		}
+		index := mt.GetString(MetaIndex)
+		if index.IsNil() {
+			return Nil, true
+		}
+		next, ok := index.ptr.(*Table)
+		if !ok || index.typ != typeTable || next.isThread {
+			return Nil, false
+		}
+		t = next
+	}
+	return Nil, false
+}
+
 // tableGetString gets a value from a table by string key, handling __index metamethod
 func (vm *VM) tableGetString(t LuaTable, key string) (Value, error) {
 	// Fast path: concrete table with no metatable
