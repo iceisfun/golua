@@ -202,12 +202,11 @@ func luaToNumber(v *vm.VM) int {
 			return 1
 		}
 		// Lua rejects textual inf/nan tokens in tonumber input.
-		lower := strings.ToLower(trimmed)
-		bare := lower
+		bare := trimmed
 		if len(bare) > 0 && (bare[0] == '+' || bare[0] == '-') {
 			bare = bare[1:]
 		}
-		if strings.HasPrefix(bare, "inf") || strings.HasPrefix(bare, "nan") {
+		if len(bare) >= 3 && (strings.EqualFold(bare[:3], "inf") || strings.EqualFold(bare[:3], "nan")) {
 			v.Set(0, vm.Nil)
 			return 1
 		}
