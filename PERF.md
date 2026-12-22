@@ -44,6 +44,11 @@ go install golang.org/x/perf/cmd/benchstat@latest
 | StringConcat | string_concat.lua | string alloc, concat operator, GC |
 | ClosureAlloc | closure_alloc.lua | closure creation, upvalue capture |
 | Metamethod | metamethod.lua | __add dispatch, dynamic call overhead |
+| StringFormat | string_format.lua | string.format with integer, string, float and hex conversions |
+| StringBuild | string_build.lua | number/string concat, tostring, tonumber, table.concat |
+| StringPattern | string_pattern.lua | find, match, gmatch, gsub |
+| TableLib | table_lib.lua | table.insert/remove/unpack, sort with a comparator |
+| MathLib | math_lib.lua | math library calls (native call overhead) |
 
 ## Metrics
 
