@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -125,6 +126,7 @@ type VM struct {
 	// errors raised by __close handlers. Nil whenever Lua code is running.
 	disarmedMsgHandler Value
 	lastErrorCallStack []callFrame // saved call stack from the last error
+	discardErrorStack  bool        // the next protected call's snapshot is unwanted
 
 	// inMsgHandler tracks whether we're inside an xpcall message handler.
 	// When >0 and a stack overflow occurs inside a nested pcall, the pcall
@@ -650,6 +652,16 @@ func (vm *VM) ProtectedCall(fn Value, args []Value) ([]Value, error) {
 	return results, err
 }
 
+// ProtectedCallDiscardTraceback is ProtectedCallRaw for a caller that, like
+// pcall, throws away the call-stack snapshot of an error it catches (see
+// [VM.ClearLastErrorCallStack]). Taking the snapshot costs time in proportion
+// to the depth of the stack, so it is skipped where nothing could read it: no
+// message handler is pending and no <close> handler has to run.
+func (vm *VM) ProtectedCallDiscardTraceback(fn Value, args []Value) ([]Value, error) {
+	vm.discardErrorStack = true
+	return vm.protectedCall(fn, args)
+}
+
 // ProtectedCallRaw is ProtectedCall for library code that implements
 // xpcall, or that stands in for an unprotected lua_call and re-raises or
 // reports what it catches (require, dofile, load's reader). An error
@@ -667,6 +679,8 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 	savedTop := vm.top
 	savedCallStackLen := len(vm.callStack)
 	savedOpenUpvaluesLen := len(vm.openUpvalues)
+	discardErrorStack := vm.discardErrorStack
+	vm.discardErrorStack = false
 	// Save and clear skipTBCCleanup: this call's recovery uses the saved
 	// value, but nested ProtectedCalls (from pcall) see false so they
 	// still close TBC vars normally.
@@ -738,7 +752,9 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 			var errorCallStack []callFrame
 			// Only save if no inner ProtectedCall already captured a richer
 			// snapshot (e.g. __tostring → error re-raised by luaToString).
-			if vm.msgHandler.IsNil() && vm.lastErrorCallStack == nil {
+			unread := discardErrorStack && !slices.ContainsFunc(vm.tbcVars,
+				func(slot int) bool { return slot >= savedTop })
+			if vm.msgHandler.IsNil() && vm.lastErrorCallStack == nil && !unread {
 				vm.lastErrorCallStack = make([]callFrame, len(vm.callStack))
 				copy(vm.lastErrorCallStack, vm.callStack)
 			}
