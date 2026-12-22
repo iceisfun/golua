@@ -1,9 +1,15 @@
 # Diagnostic Debug Example
 
-This example demonstrates the capability-gated diagnostic debug provider.
+This example demonstrates the capability-gated debug provider by implementing a
+custom `LuaDebugProvider` that exposes **only** read-only diagnostic functions.
 
-**This is NOT the standard Lua debug library.** Only read-only diagnostic
-functions are exposed.
+The debug table is assembled from the flags returned by the provider's
+`Capabilities`, so the host decides exactly which functions exist.
+
+> **Note:** `vm.NewDefaultDebugProvider()` enables the *full* debug library
+> (hooks, locals, upvalues, registry, everything). To get the restricted,
+> diagnostic-only surface shown here you must implement the provider yourself
+> and return only the flags you want — that is what this example does.
 
 ## Supported Diagnostic Functions
 
@@ -13,15 +19,18 @@ functions are exposed.
 | `debug.stackdepth()` | Returns the current call stack depth |
 | `debug.where([level])` | Returns source file and line number |
 
-## Not Enabled
+## Explicitly Unsupported
 
-The example's provider leaves these capabilities off, so the functions are absent:
+In this example the following standard Lua debug functions are **left out**
+(their capability flags are `false`, so they never appear in the `debug` table):
 
 - `debug.sethook` / `debug.gethook` — no hook support
 - `debug.getlocal` / `debug.setlocal` — no local variable access
-- `debug.getupvalue` / `debug.setupvalue` — no upvalue mutation
+- `debug.getupvalue` / `debug.setupvalue` — no upvalue access
 - `debug.getinfo` — no full frame introspection
-- `debug.setmetatable` — no metatable mutation via debug
+- `debug.getmetatable` / `debug.setmetatable` — no metatable access via debug
+- `debug.getuservalue` / `debug.setuservalue` — no userdata user values
+- `debug.getregistry` — no registry access
 - `debug.upvalueid` / `debug.upvaluejoin` — no upvalue identity
 
 ## Security
@@ -32,11 +41,14 @@ when the host explicitly sets a `LuaDebugProvider` before calling `stdlib.Open()
 ## Interface
 
 ```go
+// LuaDebugCaps has one Allow* flag per debug.* function. Only the three
+// diagnostic flags are shown here; see vm/debug_provider.go for the full set
+// (getinfo, getlocal, setlocal, getupvalue, sethook, getregistry, ...).
 type LuaDebugCaps struct {
     AllowTraceback  bool
     AllowStackDepth bool
     AllowWhere      bool
-    // one field per debug function; see docs/debug_provider.md
+    // ... plus the full-library flags, all false in this example
 }
 
 type LuaDebugProvider interface {
@@ -47,21 +59,19 @@ type LuaDebugProvider interface {
 ## Usage
 
 ```go
-type diagnosticDebug struct{}
+// Custom provider returning only the diagnostic capability flags.
+type diagnosticOnly struct{}
 
-func (diagnosticDebug) Capabilities(ctx context.Context) vm.LuaDebugCaps {
+func (diagnosticOnly) Capabilities(ctx context.Context) vm.LuaDebugCaps {
     return vm.LuaDebugCaps{AllowTraceback: true, AllowStackDepth: true, AllowWhere: true}
 }
 
 v := vm.New()
-if err := v.SetDebugProvider(diagnosticDebug{}); err != nil {
+if err := v.SetDebugProvider(diagnosticOnly{}); err != nil {
     log.Fatal(err)
 }
 stdlib.Open(v)
 ```
-
-`vm.NewDefaultDebugProvider()` enables every capability, which gives a script
-the debug library including hooks and local and upvalue mutation.
 
 ## Running
 
