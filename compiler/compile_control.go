@@ -6,120 +6,51 @@ import "github.com/iceisfun/golua/ast"
 // forms (while, repeat, numeric for, generic for), do-blocks, break, and the
 // conditional-jump helpers they share. Split out of compile_stmt.go.
 
+// blockEndLine returns the line of the last token of a block, or openLine, the
+// line of the keyword that opens it, when the block is empty. Reference Lua
+// emits the jump that leaves a block having just read that token, so the jump
+// carries its line whether or not anything in the block emitted code.
+func blockEndLine(b *ast.Block, openLine int) int {
+	if b == nil || len(b.Stmts) == 0 {
+		return openLine
+	}
+	last := b.Stmts[len(b.Stmts)-1]
+	if lbl, ok := last.(*ast.LabelStmt); ok {
+		return lbl.P.Line // EndLine is that of the token after the label
+	}
+	if end := last.End(); end.Line > 0 {
+		return end.Line
+	}
+	return stmtEndLine(last)
+}
+
 // compileIfStmt compiles "if cond then ... elseif ... else ... end".
 func (c *compiler) compileIfStmt(s *ast.IfStmt) {
 	fs := c.fs
-	line := s.P.Line
 
 	var exitJumps []int
-
-	// Optimization: constant true condition — skip TEST+JMP, just compile body.
-	// Matches Lua 5.4's luaK_goiftrue which emits no code for constant true.
-	if isConstTrue(s.Cond) {
+	branch := func(cond ast.Expr, thenLine int, then *ast.Block, last bool) {
+		falseJumps := c.compileCond(cond, thenLine) // past the then-block
 		fs.enterScope(false)
-		c.compileBlock(s.Then)
-		c.leaveScope(line)
-
-		// Still need to jump past elseif/else blocks
-		if len(s.ElseIfs) > 0 || s.Else != nil {
-			exitJumps = append(exitJumps, fs.emitJump(line))
+		c.compileBlock(then)
+		c.leaveScope(thenLine)
+		if !last {
+			exitJumps = append(exitJumps, fs.emitJump(blockEndLine(then, thenLine)))
 		}
-
-		// Compile remaining branches (they're dead code but must be valid)
-		for _, elif := range s.ElseIfs {
-			eline := elif.P.Line
-			elifJumps := c.compileCond(elif.Cond, elif.ThenLine)
-			fs.enterScope(false)
-			c.compileBlock(elif.Then)
-			c.leaveScope(eline)
-			exitJumps = append(exitJumps, fs.emitJump(eline))
-			c.patchJumps(elifJumps)
-		}
-		if s.Else != nil {
-			fs.enterScope(false)
-			c.compileBlock(s.Else)
-			c.leaveScope(line)
-		}
-
-		for _, jpc := range exitJumps {
-			c.patchJump(jpc)
-		}
-		return
+		c.patchJumps(falseJumps)
 	}
 
-	// Optimization: constant false/nil condition — emit JMP over then-block.
-	// Matches Lua 5.4's luaK_goiffalse which emits only a JMP for constant false.
-	if isConstFalsy(s.Cond) {
-		thenJump := fs.emitJump(line) // unconditional jump past then-block
-		fs.enterScope(false)
-		c.compileBlock(s.Then)
-		c.leaveScope(line)
-
-		if len(s.ElseIfs) > 0 || s.Else != nil {
-			exitJumps = append(exitJumps, fs.emitJump(line))
-		}
-		c.patchJump(thenJump)
-
-		for _, elif := range s.ElseIfs {
-			eline := elif.P.Line
-			elifJumps := c.compileCond(elif.Cond, elif.ThenLine)
-			fs.enterScope(false)
-			c.compileBlock(elif.Then)
-			c.leaveScope(eline)
-			exitJumps = append(exitJumps, fs.emitJump(eline))
-			c.patchJumps(elifJumps)
-		}
-		if s.Else != nil {
-			fs.enterScope(false)
-			c.compileBlock(s.Else)
-			c.leaveScope(line)
-		}
-
-		for _, jpc := range exitJumps {
-			c.patchJump(jpc)
-		}
-		return
+	branch(s.Cond, s.ThenLine, s.Then, len(s.ElseIfs) == 0 && s.Else == nil)
+	for i, elif := range s.ElseIfs {
+		branch(elif.Cond, elif.ThenLine, elif.Then, i == len(s.ElseIfs)-1 && s.Else == nil)
 	}
-
-	// General case: emit TEST + JMP
-	thenLine := s.ThenLine
-	thenJumps := c.compileCond(s.Cond, thenLine) // jump past then-block if false
-	fs.enterScope(false)
-	c.compileBlock(s.Then)
-	c.leaveScope(thenLine)
-
-	// Jump past all else/elseif blocks after then
-	if len(s.ElseIfs) > 0 || s.Else != nil {
-		// Use the line of the last emitted instruction (end of then-block)
-		exitLine := c.lastEmittedLine()
-		exitJumps = append(exitJumps, fs.emitJump(exitLine))
-	}
-
-	c.patchJumps(thenJumps)
-
-	// elseif branches
-	for _, elif := range s.ElseIfs {
-		eiThenLine := elif.ThenLine
-		elifJumps := c.compileCond(elif.Cond, elif.ThenLine)
-		fs.enterScope(false)
-		c.compileBlock(elif.Then)
-		c.leaveScope(eiThenLine)
-		exitLine := c.lastEmittedLine()
-		exitJumps = append(exitJumps, fs.emitJump(exitLine))
-		c.patchJumps(elifJumps)
-	}
-
-	// else
 	if s.Else != nil {
 		fs.enterScope(false)
 		c.compileBlock(s.Else)
-		c.leaveScope(line)
+		c.leaveScope(s.P.Line)
 	}
 
-	// Patch all exit jumps to here
-	for _, jpc := range exitJumps {
-		c.patchJump(jpc)
-	}
+	c.patchJumps(exitJumps)
 }
 
 // compileCond compiles cond for its truth value alone, as the condition of an
@@ -270,20 +201,14 @@ func isConstTrue(expr ast.Expr) bool {
 	return ok
 }
 
-// isConstFalsy reports whether expr is the literal `false` or `nil`.
-// Used for constant-folding conditions in if/while statements.
-func isConstFalsy(expr ast.Expr) bool {
-	switch expr.(type) {
-	case *ast.FalseExpr, *ast.NilExpr:
-		return true
-	}
-	return false
-}
-
 // compileWhileStmt compiles "while cond do ... end".
 func (c *compiler) compileWhileStmt(s *ast.WhileStmt) {
 	fs := c.fs
 	line := s.P.Line
+	doLine := s.DoLine
+	if doLine == 0 { // node built without the position of its 'do'
+		doLine = exprEndLine(s.Cond)
+	}
 
 	// Optimization: `while true do ... end` emits no condition test,
 	// matching reference Lua 5.4. The loop body executes unconditionally
@@ -303,9 +228,8 @@ func (c *compiler) compileWhileStmt(s *ast.WhileStmt) {
 			fs.emit(ABC(OP_CLOSE, scope.baseReg, 0, 0, 0), c.fs.blockLastLine)
 		}
 
-		// Jump back to loop start (unconditional) — use last emitted line
-		backLine := c.lastEmittedLine()
-		backJump := fs.emitJump(backLine)
+		// Jump back to loop start (unconditional).
+		backJump := fs.emitJump(blockEndLine(s.Body, doLine))
 		offset := loopStart - (fs.pc()) // negative
 		if offset > MaxSJ || offset < MinSJ {
 			c.error(nil, errControlStructureTooLong)
@@ -335,11 +259,8 @@ func (c *compiler) compileWhileStmt(s *ast.WhileStmt) {
 		fs.emit(ABC(OP_CLOSE, scope.baseReg, 0, 0, 0), c.fs.blockLastLine)
 	}
 
-	// Jump back to condition — use the last emitted line (typically the
-	// last line of the loop body), matching Lua 5.4 which uses ls->lastline
-	// (the 'end' keyword line) for the backward JMP.
-	backLine := c.lastEmittedLine()
-	backJump := fs.emitJump(backLine)
+	// Jump back to the condition.
+	backJump := fs.emitJump(blockEndLine(s.Body, doLine))
 	offset := loopStart - (fs.pc()) // negative
 	if offset > MaxSJ || offset < MinSJ {
 		c.error(nil, errControlStructureTooLong)
@@ -368,8 +289,6 @@ func (c *compiler) compileRepeatStmt(s *ast.RepeatStmt) {
 	// preceding locals as out of scope.
 	c.compileBlockWith(s.Body, false, s.Cond.Pos().Line)
 
-	// Constant conditions can skip the generic boolean materialization path,
-	// which keeps repeat/until instruction shape much closer to Lua 5.4.
 	if isConstTrue(s.Cond) {
 		// The loop exits after one pass; __close fires at scope exit, which
 		// reference Lua attributes to the until-condition line (ls->lastline
@@ -380,21 +299,6 @@ func (c *compiler) compileRepeatStmt(s *ast.RepeatStmt) {
 		scope := fs.scopes[len(fs.scopes)-1]
 		if fs.needsClose(scope.nLocals) {
 			fs.emit(ABC(OP_CLOSE, scope.baseReg, 0, 0, 0), s.Cond.Pos().Line)
-		}
-		c.leaveScope(line)
-		return
-	}
-	if isConstFalsy(s.Cond) {
-		scope := fs.scopes[len(fs.scopes)-1]
-		if fs.needsClose(scope.nLocals) {
-			fs.emit(ABC(OP_CLOSE, scope.baseReg, 0, 0, 0), s.Cond.Pos().Line)
-		}
-		backJump := fs.emitJump(c.lastEmittedLine())
-		offset := loopStart - fs.pc()
-		if offset > MaxSJ || offset < MinSJ {
-			c.error(nil, errControlStructureTooLong)
-		} else {
-			fs.proto.Code[backJump] = fs.proto.Code[backJump].SetSJ(offset)
 		}
 		c.leaveScope(line)
 		return

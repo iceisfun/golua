@@ -461,6 +461,8 @@ func (c *compiler) closeFuncState() *Proto {
 		return p.Locals[i].StartPC < p.Locals[j].StartPC
 	})
 
+	threadJumps(p.Code)
+
 	p.MaxStack = fs.maxReg
 	p.Upvalues = fs.upvalues
 	c.fs = fs.parent
@@ -1078,6 +1080,27 @@ func (fs *funcState) swapInClose(jumpPC, level int) int {
 	fs.proto.Code[jumpPC+1] = fs.proto.Code[jumpPC]
 	fs.proto.Code[jumpPC] = ABC(OP_CLOSE, level, 0, 0, 0)
 	return jumpPC + 1
+}
+
+// threadJumps points every jump that lands on another jump straight at the
+// final target, as reference Lua's luaK_finish does. Besides saving the hops,
+// it keeps a line hook from reporting the lines of the jumps in between.
+func threadJumps(code []Instruction) {
+	for pc, inst := range code {
+		if inst.OpCode() != OP_JMP {
+			continue
+		}
+		target := pc
+		for hops := 0; hops < 100; hops++ { // a loop of jumps has no end
+			if target >= len(code) || code[target].OpCode() != OP_JMP {
+				break
+			}
+			target += code[target].SJ() + 1
+		}
+		if offset := target - (pc + 1); offset >= MinSJ && offset <= MaxSJ {
+			code[pc] = inst.SetSJ(offset)
+		}
+	}
 }
 
 // activateClose installs the OP_CLOSE for a jump whose target is already known,
