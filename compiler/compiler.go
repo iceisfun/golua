@@ -837,15 +837,16 @@ func (fs *funcState) isConst(name string) bool {
 	return false
 }
 
-// isConstUpvalue checks whether a captured variable is <const> in an enclosing scope.
+// isConstUpvalue checks whether a captured variable is <const>. The nearest
+// enclosing function that binds the name decides, as in resolveUpvalue: a
+// constant of the same name further out is a different, shadowed variable.
 func (c *compiler) isConstUpvalue(fs *funcState, name string) bool {
-	if fs.parent == nil {
-		return false
+	for p := fs.parent; p != nil; p = p.parent {
+		if _, ok := p.lookupLocal(name); ok {
+			return p.isConst(name)
+		}
 	}
-	if fs.parent.isConst(name) {
-		return true
-	}
-	return c.isConstUpvalue(fs.parent, name)
+	return false
 }
 
 // markCaptured flags a local as captured by an inner closure's upvalue.
