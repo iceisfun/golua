@@ -721,7 +721,10 @@ const maxTableEntries = 1 << 22
 // maxTableEntries ceiling. 1<<16 ≈ 65536 slots ≈ 2.6MB at 40B/Value.
 const maxTablePrealloc = 1 << 16
 
-// NewEmptyTable creates a new empty table.
+// NewEmptyTable creates a new empty table. Like NewNativeFunc it must not be
+// inlined, so that a table made for a package-level variable is on the heap.
+//
+//go:noinline
 func NewEmptyTable() *Table {
 	return &Table{}
 }
