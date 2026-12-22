@@ -3070,6 +3070,11 @@ func (vm *VM) returnArgs(buf []Value) {
 	}
 }
 
+// ReleaseArgBuffer drops the argument buffer kept for reuse between native
+// calls. The buffer can be large, so library code calls this before it parks
+// the VM: to wait for another coroutine or, with no bound, for a channel.
+func (vm *VM) ReleaseArgBuffer() { vm.spareArgs = nil }
+
 // activeLocalCount returns how many local variables are live at pc, i.e. the
 // compiler's nactvar at that point — the register an implicit final return
 // would use.

@@ -166,6 +166,7 @@ func makeChanSend(luaVM *vm.VM, ch *vm.LuaChannel) vm.NativeFunc {
 	return func(v *vm.VM) int {
 		// v.Get(1) is self (the channel table), v.Get(2) is the value
 		val := v.Get(2)
+		v.ReleaseArgBuffer()
 		if err := ch.Send(v.Context(), val); err != nil {
 			// Keep a closed channel distinguishable from a cancelled VM.
 			if errors.Is(err, vm.ErrClosedChannel) {
@@ -183,6 +184,7 @@ func makeChanSend(luaVM *vm.VM, ch *vm.LuaChannel) vm.NativeFunc {
 // ch:recv() -> val, ok - blocking, panics on interrupt
 func makeChanRecv(luaVM *vm.VM, ch *vm.LuaChannel) vm.NativeFunc {
 	return func(v *vm.VM) int {
+		v.ReleaseArgBuffer()
 		val, ok, err := ch.Recv(v.Context())
 		if err != nil {
 			panic("interrupted")
@@ -303,6 +305,7 @@ func makeChanSelect(luaVM *vm.VM, provider vm.LuaChanProvider) vm.NativeFunc {
 			})
 		}
 
+		v.ReleaseArgBuffer()
 		chosen, recvVal, recvOk := reflect.Select(cases)
 
 		// Post-wake checkpoint

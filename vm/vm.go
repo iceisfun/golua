@@ -186,7 +186,8 @@ type VM struct {
 	// this buffer can be reused across returns without allocation.
 	retBuf [8]Value
 
-	// Argument buffer reused by native calls with many arguments.
+	// Argument buffer reused by native calls with many arguments. Only a
+	// running VM keeps one; see ReleaseArgBuffer.
 	spareArgs []Value
 }
 
@@ -712,6 +713,12 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 	// callee returns; an error that unwinds past it leaves the callee's.
 	savedHookLine := vm.lastHookLine
 	savedHookPC := vm.lastHookPC
+
+	// The outermost call leaves the VM idle until the host, if ever, calls it
+	// again. Deferred first, to run after the recovery below.
+	if savedCallStackLen == 0 {
+		defer vm.ReleaseArgBuffer()
+	}
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -1391,6 +1398,7 @@ func (vm *VM) ClosePendingTBC(errVal Value, hasError bool) (finalErr error) {
 		return &LuaError{Value: NewString("C stack overflow")}
 	}
 	defer vm.ExitCloseChain()
+	defer vm.ReleaseArgBuffer()
 	if r := vm.closeDetachedTBC(errVal, hasError, true); r != nil {
 		return panicError(r)
 	}
@@ -1414,7 +1422,6 @@ func (vm *VM) ClearCallStack() {
 func (vm *VM) ReleaseDeadStack() {
 	clear(vm.stack)
 	clear(vm.retBuf[:])
-	vm.spareArgs = nil
 	vm.top = 0
 }
 

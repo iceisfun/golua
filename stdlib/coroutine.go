@@ -251,6 +251,7 @@ func (co *Coroutine) resumeWith(v *vm.VM, args []vm.Value) bool {
 		co.reg.add(co)
 		go runCoroutine(co)
 	}
+	v.ReleaseArgBuffer()
 	co.resumeCh <- args
 	return true
 }
@@ -833,6 +834,7 @@ func coYield(v *vm.VM) int {
 	// yielded values; pick it up again below when we are resumed.
 	v.SyncInstructionBudget()
 
+	v.ReleaseArgBuffer()
 	yieldCh <- values
 
 	// Wait for resume - mark as running when we get it
