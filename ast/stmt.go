@@ -55,6 +55,7 @@ type WhileStmt struct {
 	P       token.Pos
 	EndP    token.Pos // position of the closing 'end' keyword
 	Cond    Expr
+	DoLine  int // line of 'do' keyword
 	Body    *Block
 	EndLine int // line of 'end' keyword
 }

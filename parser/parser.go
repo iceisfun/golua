@@ -542,6 +542,7 @@ func (p *parser) parseWhileStmt() ast.Stmt {
 	openLine := p.tok.Pos.Line
 	p.advance()
 	cond := p.parseExpr()
+	doLine := p.tok.Pos.Line
 	p.expect(token.DO)
 	p.enterBlock()
 	body := p.parseBlock()
@@ -550,6 +551,7 @@ func (p *parser) parseWhileStmt() ast.Stmt {
 	endLine := p.tok.Pos.Line
 	p.checkMatch(token.END, "while", openLine)
 	s := ast.NewWhileStmt(pos, cond, body, endLine)
+	s.DoLine = doLine
 	s.EndP = tokenEnd(endTok)
 	return s
 }
