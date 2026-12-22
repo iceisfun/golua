@@ -1,9 +1,11 @@
 package compiler
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/iceisfun/golua/v2/ast"
+	"github.com/iceisfun/golua/v2/token"
 )
 
 // stmtEndLine returns the "end line" of a statement — the line of its final
@@ -1829,6 +1831,20 @@ func (c *compiler) compileGlobalFuncStmt(s *ast.GlobalFuncStmt) {
 // proto index for use with OP_CLOSURE.
 func (c *compiler) compileFunc(fe *ast.FuncExpr, line int) int {
 	parentFS := c.fs
+
+	// OP_CLOSURE holds the index in Bx. Reference addprototype raises this from
+	// luaM_growvector before parsing the body, not as a syntax error, so it
+	// carries no "source:line:" prefix.
+	if len(parentFS.proto.Protos) >= MaxArgBx {
+		if c.err == nil {
+			c.err = &token.PosError{
+				Pos:  fe.P,
+				Msg:  fmt.Sprintf("too many functions (limit is %d)", MaxArgBx),
+				Bare: true,
+			}
+		}
+		return 0
+	}
 
 	source := parentFS.proto.Source
 	fs := c.newFuncState(source, parentFS)

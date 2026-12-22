@@ -391,3 +391,20 @@ print(x, x .. x, -x)`, "20\t2020\t-20"},
 		}
 	}
 }
+
+// OP_CLOSURE holds a 17-bit prototype index. One function literal too many
+// must be a compile error, as in reference Lua, not a truncated index that
+// makes the closure run another function's body.
+func TestTooManyFunctions(t *testing.T) {
+	source := func(n int) string {
+		return "local f\n" + strings.Repeat("f = function() return 1 end\n", n-1) +
+			"f = function() return 2 end\nprint(f())"
+	}
+	if got := runLuaCapture(t, source(compiler.MaxArgBx)); got != "2" {
+		t.Errorf("at the limit: last closure returned %q, want 2", got)
+	}
+	err := compileSource(t, source(compiler.MaxArgBx+1))
+	if want := "too many functions (limit is 131071)"; err == nil || err.Error() != want {
+		t.Errorf("past the limit: got error %v, want %q", err, want)
+	}
+}
