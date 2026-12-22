@@ -16,15 +16,19 @@ local x, y, z = table.unpack(obj)
 assert(x == 10 and y == 20 and z == 30,
     "unpack with __len/__index: " .. tostring(x) .. "," .. tostring(y) .. "," .. tostring(z))
 
--- Lua 5.5 rejects values that are neither tables nor indexable with a length
+-- There is no table check: a value that cannot supply a length or be indexed
+-- fails at that operation.
 local ok1, err1 = pcall(table.unpack, 42)
-assert(not ok1 and err1:find("table expected, got number", 1, true), "unpack(42): " .. tostring(err1))
+assert(not ok1 and err1 == "attempt to get length of a number value", "unpack(42): " .. tostring(err1))
 
-local ok2, err2 = pcall(table.unpack, true)
-assert(not ok2 and err2:find("table expected, got boolean", 1, true), "unpack(true): " .. tostring(err2))
+local ok2, err2 = pcall(table.unpack, true, 1, 2)
+assert(not ok2 and err2 == "attempt to index a boolean value", "unpack(true,1,2): " .. tostring(err2))
 
 local ok3, err3 = pcall(table.unpack, nil)
-assert(not ok3 and err3:find("table expected, got nil", 1, true), "unpack(nil): " .. tostring(err3))
+assert(not ok3 and err3 == "attempt to get length of a nil value", "unpack(nil): " .. tostring(err3))
+
+-- An empty range never touches the value.
+assert(select("#", table.unpack(5, 1, 0)) == 0)
 
 -- Normal table still works
 local a, b, c = table.unpack({10, 20, 30})

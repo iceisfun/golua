@@ -1,30 +1,33 @@
 -- Test: table.unpack / table.concat / table.move follow reference check order
--- What: lua 5.5 ltablib checks the table and takes its length (running __len)
--- before reading the optional arguments, strings pass checktab without __len,
+-- What: lua 5.5 ltablib concat checks the table and takes its length (running
+-- __len) before reading the optional arguments, unpack takes it only when j is
+-- absent, strings pass checktab without __len,
 -- and table.move compares tables with __eq to pick its copy direction
 
 local function lenerr()
   return setmetatable({}, {__len = function() error("lenerr", 0) end})
 end
 
--- unpack always calls __len, even when j is given
+-- unpack calls __len only when j is nil or absent
 local calls = 0
 local t = setmetatable({10, 20, 30}, {__len = function() calls = calls + 1; return 3 end})
 local a, b = table.unpack(t, 1, 2)
-assert(a == 10 and b == 20 and calls == 1)
+assert(a == 10 and b == 20 and calls == 0)
 
-local ok, err = pcall(table.unpack, setmetatable({}, {__len = function() return 2.5 end}), 1, 2)
+local ok, err = pcall(table.unpack, setmetatable({}, {__len = function() return 2.5 end}))
 assert(not ok and err:find("object length is not an integer", 1, true), err)
 
 ok, err = pcall(table.unpack, nil, 1, 2)
-assert(not ok and err:find("table expected, got nil", 1, true), err)
+assert(not ok and err == "attempt to index a nil value", err)
 ok, err = pcall(table.unpack, 42, 1, 1)
-assert(not ok and err:find("table expected, got number", 1, true), err)
+assert(not ok and err == "attempt to index a number value", err)
 ok, err = pcall(table.unpack)
-assert(not ok and err:find("table expected, got no value", 1, true), err)
+assert(not ok and err == "attempt to get length of a nil value", err)
 
--- __len error wins over a bad i/j
+-- a bad i is reported before the length is taken
 ok, err = pcall(table.unpack, lenerr(), "x")
+assert(not ok and err:find("bad argument #2", 1, true), err)
+ok, err = pcall(table.unpack, lenerr(), 1)
 assert(not ok and err == "lenerr", err)
 
 -- concat: __len runs before sep/i/j are validated

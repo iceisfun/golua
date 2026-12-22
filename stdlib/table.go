@@ -455,14 +455,15 @@ func tableUnpack(v *vm.VM) int {
 	// C-level function: metamethods (__len, __index) must not yield across this
 	// boundary, matching reference Lua.
 	defer v.EnterNonYieldable()()
-	list := tableCheckLike(v, 1, "table.unpack", tabR|tabL)
-
-	// Snapshot optional args before __len metamethod can clobber slots. The
-	// length is always taken first (reference tunpack's aux_getn), so __len
-	// runs and its errors win even when j is given or i/j are bad.
+	// Like reference tunpack there is no table check: whatever can be indexed
+	// is accepted, and a value that cannot be fails at the length or index
+	// operation itself.
+	//
+	// Snapshot the arguments before __len can clobber their slots. The length
+	// is taken only when j is nil or absent (reference luaL_opt), and after i
+	// has been checked.
 	argc := v.ArgCount()
-	iV, jV := v.Get(2), v.Get(3)
-	length := int64(tableObjLen(v, list))
+	list, iV, jV := v.Get(1), v.Get(2), v.Get(3)
 
 	i := int64(1)
 	if !iV.IsNil() {
@@ -471,8 +472,10 @@ func tableUnpack(v *vm.VM) int {
 			intArgFail(v, 2, iV, argc < 2, "table.unpack")
 		}
 	}
-	j := length
-	if !jV.IsNil() {
+	var j int64
+	if jV.IsNil() {
+		j = int64(tableObjLen(v, list))
+	} else {
 		var ok bool
 		if j, ok = jV.ToInt(); !ok {
 			intArgFail(v, 3, jV, argc < 3, "table.unpack")
