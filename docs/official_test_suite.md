@@ -40,8 +40,10 @@ is also a hard failure ("promote it"). So the scoreboard cannot silently drift.
 
 34 files total: **28 pass, 6 skip.** Of the 28 passes, 4 are *vacuous* (they
 early-return without the `ltests` `T` library or under `_soft`) and are marked
-below. Timings are solo; a couple of files are contention-sensitive under full
-`go test ./...` load and carry per-file timeout headroom (noted inline).
+below. "Full" means everything the prelude does not switch off: in every file,
+blocks guarded by `T`, `_soft`, `_port` or `_nomsg` are skipped. A couple of files
+are contention-sensitive under full `go test ./...` load and carry per-file timeout
+headroom (noted inline).
 
 | File | Status | Coverage notes |
 |------|--------|----------------|
@@ -73,8 +75,8 @@ below. Timings are solo; a couple of files are contention-sensitive under full
 | code.lua | ⚠️ vacuous | `if T==nil then return end` — bytecode/opcode-optimization tests need `ltests`; not exercised |
 | memerr.lua | ⚠️ vacuous | `if T==nil then return end` — memory-allocation-failure injection needs `ltests`; not exercised |
 | big.lua | ⚠️ vacuous | `if _soft then return end` — large-table stress is skipped under the prelude's `_soft` |
-| gc.lua | ⛔ skip (deferred) | `gc.lua:286` — weak-table reclamation under Go GC is timing-dependent. Deferred by design (see Refusals). |
-| sort.lua | ⛔ skip (deferred) | `sort.lua:22` — `assert(memdiff > N*4)` reads `collectgarbage("count")` deltas, which the prelude stubs to a constant; reference Lua fails identically under the same stub. Harness limitation, not a parity bug. |
+| gc.lua | ⛔ skip (deferred) | `gc.lua:286` — weak-table reclamation under Go GC is timing-dependent; the rest of the file does not run. Deferred by design (see Refusals). |
+| sort.lua | ⛔ skip (deferred) | `sort.lua:22` — `assert(memdiff > N*4)` reads `collectgarbage("count")` deltas, which the prelude stubs to a constant; reference Lua fails identically under the same stub. Harness limitation, not a parity bug: with the real count the whole file passes. |
 | heavy.lua | ⏭️ slow-gated | real heavy/long-running stress; runs only under the `-full` flag (else it times out under parallel package load) |
 | verybig.lua | ⏭️ slow-gated | limits/big-code stress; `-full`-gated (and `if _soft then return end` besides) |
 | all.lua | ⏭️ unrunnable | the suite *driver*, not a standalone test |
@@ -114,8 +116,8 @@ running a different file.
   `debug.getinfo(1)` *inside* that finalizer reports `namewhat == "metamethod"`.
   Both depend on the deferred GC/`__gc` subsystem: reference Lua's incremental GC
   collects and finalizes the garbage as the loop allocates (golua runs `__gc` only
-  on an explicit `collectgarbage()`, so a pure-Lua allocation loop never
-  terminates), and golua does not tag a finalizer's call frame as a metamethod.
+  on an explicit `collectgarbage()` or at `Limits.GCStepInterval`, not because a
+  loop allocates), and golua does not tag a finalizer's call frame as a metamethod.
   The block's `do` is rewritten to `if false then` (line-count preserving), so the
   rest of db.lua — ~140 lines including traceback-size tests and debug info on
   stripped chunks — runs clean. The on-disk upstream file is never modified.
@@ -140,15 +142,15 @@ well-tuned, and battle-tested — but it means a small set of tests that assert 
 Lua-internal collection *timing or ordering* cannot pass, because they are testing
 a mechanism we intentionally do not have:
 
-- **`gc.lua` (weak-table reclamation timing).** Asserts that specific weak-table
-  entries are gone after a precise number of collection steps. Golua supports weak
-  tables via Go finalizers, and the entries *are* eventually reclaimed — but not on
-  Lua's step schedule, because there is no Lua step schedule. Correctness
-  (eventual reclamation) holds; deterministic step-by-step timing does not.
-- **`sort.lua:22` (memory-delta assertion).** Greps `collectgarbage("count")`
+- **`gc.lua` (weak-table reclamation timing).** Asserts that exactly the
+  reachable entries of a weak table are left after one `collectgarbage()`. Golua
+  supports weak tables via Go weak pointers, and the entries *are* eventually
+  reclaimed — but not necessarily all of them by that one call. Correctness
+  (eventual reclamation) holds; deterministic timing does not.
+- **`sort.lua:22` (memory-delta assertion).** Compares `collectgarbage("count")`
   deltas, which we stub to a constant; reference Lua fails the same assertion under
-  the same stub. This is a measurement the approximate count cannot provide, not a
-  sorting bug — `table.sort` itself is fully correct.
+  the same stub. The check is about `table.create`, not sorting, and with the
+  real count the whole file passes.
 - **`db.lua` finalizer-info block** (bypassed above). The same root cause:
   allocation-driven finalization timing plus `__gc`-frame metamethod naming.
 - **`ltests`-gated files (api / code / memerr).** We do not ship a
@@ -159,13 +161,14 @@ a mechanism we intentionally do not have:
 
 Everything outside that boundary — the language, the standard library, the debug
 library, coroutines, error handling, pattern matching, `string.pack`, utf8,
-metamethods, the bytecode dumper/loader — is held to exact reference parity, and a
-regression in any of it fails the suite.
+metamethods, the bytecode dumper/loader — is held to reference parity, apart from
+the differences listed in [`wontfix/`](../wontfix/). A regression in what these files
+cover fails the suite.
 
 ## Running it
 
 ```sh
-# point at a local upstream checkout (or set GOLUA_LUA55_TESTS)
+# point at an unpacked lua-5.5.0-tests archive (the directory with all.lua)
 GOLUA_LUA55_TESTS=/path/to/lua-5.5.0-tests go test ./tests/ -run TestOfficialSuite -v
 
 # include the slow-gated stress files

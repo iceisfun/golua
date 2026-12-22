@@ -1,13 +1,13 @@
 # UTF-8 Library Support
 
-**Status:** Implemented (full Lua 5.4 compatibility including lax mode)
+**Status:** Implemented (full Lua 5.5 compatibility including lax mode)
 **Implementation:** `stdlib/utf8.go`
 
 ---
 
 ## 1. Summary
 
-golua implements the Lua `utf8` standard library with full Lua 5.4 compatibility:
+golua implements the Lua `utf8` standard library with full Lua 5.5 compatibility:
 
 * **Strict mode** (default) validates standard Unicode (U+0000 to U+10FFFF),
   rejecting surrogates, overlong encodings, and out-of-range codepoints.
@@ -21,43 +21,44 @@ golua implements the Lua `utf8` standard library with full Lua 5.4 compatibility
 
 ### 2.1 `utf8.char(...)`
 
-**Lua 5.4:** Accepts integers 0 to 0x7FFFFFFF. Encodes each as UTF-8 (up to
+**Lua 5.5:** Accepts integers 0 to 0x7FFFFFFF. Encodes each as UTF-8 (up to
 6 bytes for values > U+10FFFF using original RFC 2279 encoding).
 
-**golua:** Matches Lua 5.4. Accepts integers 0 to 0x7FFFFFFF using a custom
+**golua:** Matches Lua 5.5. Accepts integers 0 to 0x7FFFFFFF using a custom
 `appendExtendedUTF8` encoder that produces 1- to 6-byte sequences.
 
 ### 2.2 `utf8.len(s [, i [, j [, lax]]])`
 
-**Lua 5.4:** Returns count of UTF-8 characters between byte positions i and j.
+**Lua 5.5:** Returns count of UTF-8 characters between byte positions i and j.
 On invalid UTF-8, returns `nil, position`. Optional 4th arg enables lax mode.
 
-**golua:** Matches Lua 5.4. In strict mode, uses Go's `utf8.DecodeRuneInString`
+**golua:** Matches Lua 5.5. In strict mode, uses Go's `utf8.DecodeRuneInString`
 which rejects surrogates, overlong encodings, and values > U+10FFFF. In lax
 mode, uses `decodeExtendedUTF8` which accepts the full extended range.
 
 ### 2.3 `utf8.codepoint(s [, i [, j [, lax]]])`
 
-**Lua 5.4:** Returns codepoints as integers for characters between byte
+**Lua 5.5:** Returns codepoints as integers for characters between byte
 positions i and j. Raises error on invalid UTF-8. Optional 4th arg for lax mode.
 
-**golua:** Matches Lua 5.4. Strict mode uses Go's decoder; lax mode uses
+**golua:** Matches Lua 5.5. Strict mode uses Go's decoder; lax mode uses
 `decodeExtendedUTF8`.
 
 ### 2.4 `utf8.codes(s [, lax])`
 
-**Lua 5.4:** Returns iterator yielding `(byte_position, codepoint)` pairs.
+**Lua 5.5:** Returns iterator yielding `(byte_position, codepoint)` pairs.
 Raises error on invalid UTF-8. Optional 2nd arg for lax mode.
 
-**golua:** Matches Lua 5.4. Strict mode uses Go's decoder; lax mode uses
+**golua:** Matches Lua 5.5. Strict mode uses Go's decoder; lax mode uses
 `decodeExtendedUTF8`.
 
 ### 2.5 `utf8.offset(s, n [, i])`
 
-**Lua 5.4:** Converts between codepoint offset and byte position. Returns nil
-if target character doesn't exist in string.
+**Lua 5.5:** Converts between codepoint offset and byte position. Returns the
+positions of the first and the last byte of the character (Lua 5.4 returned only
+the first), or nil if the target character doesn't exist in the string.
 
-**golua:** Matches Lua 5.4. No lax mode involved. Uses `utf8.RuneStart` for
+**golua:** Matches Lua 5.5. No lax mode involved. Uses `utf8.RuneStart` for
 byte classification and traversal.
 
 ### 2.6 `utf8.charpattern`
@@ -65,7 +66,7 @@ byte classification and traversal.
 **Value:** `"[\0-\x7F\xC2-\xFD][\x80-\xBF]*"`
 
 A string constant matching one UTF-8 byte sequence. The range `\xC2-\xFD`
-covers lead bytes for 2- through 6-byte sequences, matching Lua 5.4's extended
+covers lead bytes for 2- through 6-byte sequences, matching Lua 5.5's extended
 UTF-8 support.
 
 ---
@@ -74,7 +75,7 @@ UTF-8 support.
 
 ### 3.1 Custom Extended UTF-8 Codec
 
-To support Lua 5.4's full codepoint range (0x00–0x7FFFFFFF), golua includes
+To support Lua 5.5's full codepoint range (0x00–0x7FFFFFFF), golua includes
 two custom functions in `stdlib/utf8.go`:
 
 * `appendExtendedUTF8` — encodes a codepoint as 1–6 byte extended UTF-8.
@@ -96,7 +97,7 @@ The existing `posRelat` helper handles this conversion.
 |---|---|
 | `utf8.len` | Returns `nil, position` (soft fail) |
 | `utf8.codepoint` | Raises error (hard fail) |
-| `utf8.codes` iterator | Raises error (hard fail) |
+| `utf8.codes` | Raises error (hard fail), at once if the string starts with a continuation byte |
 | `utf8.offset` | Error if initial position is continuation byte; nil if out of range |
 | `utf8.char` | Error if codepoint > 0x7FFFFFFF or < 0 |
 
@@ -126,8 +127,9 @@ support the extended range.
 
 ## 5. What Users Should Expect
 
-golua provides the `utf8` standard library with full Lua 5.4 compatibility.
-All functions support both strict and lax modes:
+golua provides the `utf8` standard library with full Lua 5.5 compatibility.
+The decoding functions `len`, `codepoint` and `codes` support both strict and lax
+modes:
 
 * **Strict mode** (default) validates standard Unicode (U+0000 to U+10FFFF,
   excluding surrogates).
