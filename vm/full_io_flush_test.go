@@ -9,9 +9,8 @@ import (
 )
 
 // A read that has to publish pending writes first must report a failed flush
-// rather than drop it: the bytes never reached the file, and bufio keeps the
-// error sticky, so swallowing it only moves the failure to an unrelated later
-// write or close.
+// rather than drop it: the bytes never reached the file. The error is reported
+// once, by the operation that hit it.
 func TestFullFileReadReportsFlushError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "f")
 	if err := os.WriteFile(path, []byte("data\n"), 0o600); err != nil {
@@ -38,7 +37,13 @@ func TestFullFileReadReportsFlushError(t *testing.T) {
 	if s, err := f.Read(ctx, "l"); err == nil {
 		t.Fatalf("Read after failed flush = %q, nil; want the flush error", s)
 	}
+	if err := f.Write(ctx, "x"); err != nil {
+		t.Fatalf("Write after the error was reported: %v", err)
+	}
 	if s, err := f.ReadBytes(ctx, 1); err == nil {
 		t.Fatalf("ReadBytes after failed flush = %q, nil; want the flush error", s)
+	}
+	if s, err := f.Read(ctx, "l"); err != nil || s != "data" {
+		t.Fatalf("Read with nothing pending = %q, %v; want the file's line", s, err)
 	}
 }

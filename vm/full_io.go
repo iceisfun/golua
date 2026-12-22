@@ -969,14 +969,28 @@ type fullFile struct {
 // implicitly; the separate bufio.Writer would otherwise flush at the wrong
 // offset, after the reader's read-ahead. A failed flush fails the read: the
 // pending bytes never reached the file, so reading past them would return
-// stale data, and bufio keeps the error sticky, so dropping it here would
-// only defer it to an unrelated later write or close (glibc reports it
-// through the read, via ferror).
+// stale data (glibc reports it through the read, via ferror).
 func (f *fullFile) beforeRead() error {
-	if f.writer != nil && f.writer.Buffered() > 0 {
-		return f.writer.Flush()
+	return f.flushPending()
+}
+
+// flushPending writes out whatever Write has buffered. Every operation that
+// needs the buffer empty goes through it and must report its error: the bytes
+// it could not deliver are gone, and no later call will mention them.
+//
+// The error is reported exactly once, as C stdio does. bufio.Writer would
+// instead keep the undeliverable bytes and return the same error from every
+// later call, so the writer is reset: the next small write goes into an empty
+// buffer and succeeds, and a close with nothing new to write succeeds too.
+func (f *fullFile) flushPending() error {
+	if f.writer == nil {
+		return nil
 	}
-	return nil
+	err := f.writer.Flush()
+	if err != nil {
+		f.writer.Reset(f.file)
+	}
+	return err
 }
 
 // beforeWrite drops the reader's read-ahead and moves the descriptor back to
@@ -1168,13 +1182,14 @@ func (f *fullFile) Write(ctx context.Context, data string) error {
 	// Buffered: write through buffer
 	_, err := f.writer.WriteString(data)
 	if err != nil {
+		f.writer.Reset(f.file) // reported here, so not again (see flushPending)
 		return err
 	}
 
 	if f.bufMode == "line" {
 		// Line buffered: flush if data contains newline
 		if strings.ContainsRune(data, '\n') {
-			return f.writer.Flush()
+			return f.flushPending()
 		}
 	}
 	return nil
@@ -1185,9 +1200,9 @@ func (f *fullFile) Seek(ctx context.Context, whence string, offset int64) (int64
 		return 0, fmt.Errorf("attempt to use a closed file")
 	}
 
-	// Flush any buffered writes before seeking
-	if f.writer != nil {
-		f.writer.Flush()
+	// Buffered writes belong at the position being left.
+	if err := f.flushPending(); err != nil {
+		return 0, err
 	}
 
 	var w int
@@ -1227,22 +1242,7 @@ func (f *fullFile) Flush(ctx context.Context) error {
 	if f.closed {
 		return fmt.Errorf("attempt to use a closed file")
 	}
-	if f.writer != nil {
-		err := f.writer.Flush()
-		if err != nil {
-			// bufio.Writer makes a flush error sticky: it retains the
-			// unwritten bytes and returns the same error from every
-			// subsequent Write. C stdio behaves differently — fflush()
-			// surfaces the device error once, then the stream's buffer is
-			// available again, so a later small fwrite() into buffer space
-			// succeeds (see the /dev/full flush test in the Lua suite).
-			// Reset the writer to drop the undeliverable bytes and clear the
-			// sticky error, matching that behavior.
-			f.writer.Reset(f.file)
-		}
-		return err
-	}
-	return nil
+	return f.flushPending()
 }
 
 func (f *fullFile) SetVBuf(ctx context.Context, mode string, size int) error {
@@ -1251,30 +1251,24 @@ func (f *fullFile) SetVBuf(ctx context.Context, mode string, size int) error {
 	}
 
 	switch mode {
-	case "no":
-		// Flush any existing buffer
-		if f.writer != nil {
-			f.writer.Flush()
-		}
-		f.bufMode = "no"
-		f.writer = nil
-	case "full":
-		if f.writer != nil {
-			f.writer.Flush()
-		}
-		f.bufMode = "full"
-		f.bufSize = size
-		f.writer = newSizedWriter(f.file, size)
-	case "line":
-		if f.writer != nil {
-			f.writer.Flush()
-		}
-		f.bufMode = "line"
-		f.writer = newSizedWriter(f.file, size)
+	case "no", "full", "line":
 	default:
 		return fmt.Errorf("invalid option '%s'", mode)
 	}
-	return nil
+
+	// The writer is about to be replaced, so what it holds has to go out now.
+	// The new mode takes effect even when that fails, as with C's setvbuf.
+	err := f.flushPending()
+	f.bufMode = mode
+	if mode == "no" {
+		f.writer = nil
+	} else {
+		f.writer = newSizedWriter(f.file, size)
+	}
+	if mode == "full" {
+		f.bufSize = size
+	}
+	return err
 }
 
 // maxVBufSize bounds the buffer a setvbuf request may actually allocate. The
@@ -1300,11 +1294,14 @@ func (f *fullFile) Close(ctx context.Context) error {
 		return fmt.Errorf("cannot close a closed file")
 	}
 	f.closed = true
-	// Flush buffer before closing
-	if f.writer != nil {
-		f.writer.Flush()
+	// The descriptor is released even when the buffered data cannot be written.
+	// The flush error comes first: it is the one that says data was lost.
+	flushErr := f.flushPending()
+	closeErr := f.file.Close()
+	if flushErr != nil {
+		return flushErr
 	}
-	return f.file.Close()
+	return closeErr
 }
 
 func (f *fullFile) IsClosed(ctx context.Context) bool {
@@ -1342,10 +1339,6 @@ func (f *fullFile) readLine(keepNewline bool) (string, error) {
 // readNumber reads and parses a number from the stream, skipping leading whitespace.
 // Consumed whitespace is not restored on failure (matches Lua 5.4 behavior).
 func (f *fullFile) readNumber() (string, error) {
-	if f.writer != nil {
-		f.writer.Flush()
-	}
-
 	return readNumberFromBuf(f.reader)
 }
 
