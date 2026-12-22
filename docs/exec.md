@@ -146,6 +146,23 @@ Returns the exit code, or nil if the process hasn't completed.
 
 Reads a line from stderr. Returns nil at EOF.
 
+### Lifetime
+
+A handle can be bound to a scope. When the scope ends, the process is killed if
+it is still running, and its pipes are closed:
+
+```lua
+do
+    local p <close> = exec.spawn("tail", "-f", "/var/log/app.log")
+    print(p:readline())
+end
+```
+
+A process whose handle is simply dropped is not killed. Once the handle is
+garbage-collected its stdin is closed and its remaining output is discarded, and
+the process runs until it ends by itself, its timeout expires, or the VM's
+context is cancelled.
+
 ## Options Table
 
 All module functions accept an optional options table as the last argument:

@@ -232,6 +232,87 @@ func TestHostStreamsAreNotInheritedUnasked(t *testing.T) {
 	}
 }
 
+// plainProcess hides everything but the LuaProcess methods, as a host's own
+// implementation of the interface would.
+type plainProcess struct{ vm.LuaProcess }
+
+type plainProvider struct{ opts []vm.ProcessOptions }
+
+func (p *plainProvider) Spawn(ctx context.Context, cmd string, args []string, opts vm.ProcessOptions) (vm.LuaProcess, error) {
+	p.opts = append(p.opts, opts)
+	proc, err := vm.NewDefaultProcessProvider().Spawn(ctx, cmd, args, opts)
+	if err != nil {
+		return nil, err
+	}
+	return plainProcess{proc}, nil
+}
+
+func TestCustomProcessWithoutLifecycle(t *testing.T) {
+	provider := &plainProvider{}
+	v := newProcessVM(t, provider)
+	got := strings.Join(runProcessLua(t, v, `
+		local p = io.popen("seq 1 100000")
+		p:read("l")
+		local ok = p:close()
+		local s = exec.spawn("sh", "-c", "sleep 0.1; echo hi", {timeout = 10000})
+		local line, code = s:readline(), s:wait().code
+		do local c <close> = exec.spawn("sleep", "15") end
+		return ok, line, code`), " ")
+	if got != "true hi 0" {
+		t.Errorf("got %q", got)
+	}
+	if o := provider.opts[0]; !o.InheritStdin || !o.InheritStderr || o.InheritStdout {
+		t.Errorf("popen options %+v", o)
+	}
+	if o := provider.opts[1]; o.InheritStdin || o.InheritStdout || o.InheritStderr || o.OutputLimit != 0 {
+		t.Errorf("spawn options %+v", o)
+	}
+}
+
+// waitGoroutines collects garbage until at most max goroutines are left.
+func waitGoroutines(t *testing.T, max int) {
+	t.Helper()
+	n := 0
+	for i := 0; i < 100; i++ {
+		runtime.GC()
+		if n = runtime.NumGoroutine(); n <= max {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("%d goroutines left, want at most %d", n, max)
+}
+
+func TestDroppedProcessHandlesAreReleased(t *testing.T) {
+	base := runtime.NumGoroutine()
+	func() {
+		v := newProcessVM(t, vm.NewDefaultProcessProvider())
+		runProcessLua(t, v, `
+			for i = 1, 20 do local p = exec.spawn("cat") end
+			for i = 1, 5 do local p = exec.spawn("cat", {timeout = 3600000}) end
+			for i = 1, 5 do io.popen("yes") end`)
+	}()
+	waitGoroutines(t, base+2)
+}
+
+// Dropping the handle must not end a process that was started to run on its
+// own, even one that keeps writing.
+func TestDroppedProcessRunsToCompletion(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "marker")
+	v := newProcessVM(t, vm.NewDefaultProcessProvider())
+	v.SetGlobal("marker", vm.NewString(marker))
+	runProcessLua(t, v, `
+		exec.spawn("sh", "-c", 'sleep 0.5; seq 1 50000; echo done > "$0"', marker)`)
+	for i := 0; i < 200; i++ {
+		runtime.GC()
+		if data, _ := os.ReadFile(marker); string(data) == "done\n" {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Error("process did not complete")
+}
+
 func TestLineIteratorsKeepHandleAlive(t *testing.T) {
 	const cmd = `for i in 1 2 3 4 5 6; do echo $i; sleep 0.02; done`
 	v := newProcessVM(t, vm.NewDefaultProcessProvider())
@@ -249,5 +330,25 @@ func TestLineIteratorsKeepHandleAlive(t *testing.T) {
 		return count(io.popen(cmd):lines()), count(exec.spawn("sh", "-c", cmd):readlines())`), " ")
 	if got != "6 6" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestProcessToBeClosed(t *testing.T) {
+	start := time.Now()
+	expectProcessLua(t, `
+		local p
+		do
+			local c <close> = exec.spawn("sleep", "15")
+			p = c
+		end
+		local q
+		do
+			local c <close> = exec.spawn("sh", "-c", "exit 4")
+			c:wait()
+			q = c
+		end
+		return p:is_complete(), p:wait().signal, q:exit_code()`, "true 9 4")
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %v", d)
 	}
 }

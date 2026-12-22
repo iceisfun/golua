@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"runtime"
 	"time"
 
 	"github.com/iceisfun/golua/vm"
@@ -37,6 +38,7 @@ func getExecState(v *vm.VM) *execState {
 	meta.SetString(vm.MetaName, vm.NewString("PROCESS*"))
 	meta.SetString(vm.MetaIndex, vm.NewTable(methods))
 	meta.SetString(vm.MetaTostring, vm.NewNativeFunc(processToString))
+	meta.SetString(vm.MetaClose, vm.NewNativeFunc(processClose))
 
 	s := &execState{meta: meta, methods: methods}
 	v.SetInternalState("exec", s)
@@ -77,6 +79,11 @@ func makeProcessHandle(v *vm.VM, proc vm.LuaProcess, opts vm.ProcessOptions, can
 				cancel()
 			}()
 		}
+		// Let go of the streams of a process no script can reach any more. The
+		// process itself runs on, as a script may start one and forget it. This
+		// is a Go finalizer rather than a __gc because it needs nothing from
+		// the VM, and iterators from p:readlines() keep the handle alive.
+		runtime.SetFinalizer(ph, func(ph *processHandle) { go p.Release() })
 	}
 	return vm.NewUserdataValueUV(ph, getExecState(v).meta, 0)
 }
@@ -470,6 +477,26 @@ func processStderr(v *vm.VM) int {
 	}
 	v.Set(0, vm.NewString(line))
 	return 1
+}
+
+// processClose implements __close: a process bound to a <close> variable does
+// not outlive its scope. It is killed if still running, and reaped.
+func processClose(v *vm.VM) int {
+	ph := getProcessHandle(v, v.Get(1), "close")
+	ended := ph.proc.IsComplete()
+	if !ended {
+		ended = ph.proc.Kill() == nil
+	}
+	_ = ph.proc.CloseStdin()
+	if p, ok := ph.proc.(vm.LuaProcessLifecycle); ok {
+		_ = p.CloseOutput()
+	}
+	if ended && !ph.waited {
+		ph.result = ph.proc.Wait()
+		ph.waited = true
+		ph.completed()
+	}
+	return 0
 }
 
 func processToString(v *vm.VM) int {
