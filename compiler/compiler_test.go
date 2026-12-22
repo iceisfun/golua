@@ -47,8 +47,8 @@ func TestEmptyChunk(t *testing.T) {
 	if !hasOp(p, OP_VARARGPREP) {
 		t.Error("missing VARARGPREP")
 	}
-	if !hasOp(p, OP_RETURN0) {
-		t.Error("missing RETURN0")
+	if !hasOp(p, OP_RETURN) {
+		t.Error("missing RETURN")
 	}
 }
 
@@ -57,8 +57,9 @@ func TestReturnLiteral(t *testing.T) {
 	if !hasOp(p, OP_LOADI) {
 		t.Error("expected LOADI for small integer")
 	}
-	if !hasOp(p, OP_RETURN1) {
-		t.Error("expected RETURN1 for single-value return")
+	// Not RETURN1: a function with hidden varargs leaves through RETURN.
+	if !hasOp(p, OP_RETURN) {
+		t.Error("expected RETURN for single-value return")
 	}
 }
 
@@ -130,8 +131,8 @@ func TestLocalVariable(t *testing.T) {
 	if !hasOp(p, OP_LOADI) {
 		t.Error("expected LOADI")
 	}
-	if !hasOp(p, OP_RETURN1) {
-		t.Error("expected RETURN1")
+	if !hasOp(p, OP_RETURN) {
+		t.Error("expected RETURN")
 	}
 }
 
@@ -329,8 +330,8 @@ func TestFuncDef(t *testing.T) {
 
 func TestReturnEmpty(t *testing.T) {
 	p := compile(t, "return")
-	if !hasOp(p, OP_RETURN0) {
-		t.Error("expected RETURN0")
+	if countOp(p, OP_RETURN) != 2 { // the statement and the end of the chunk
+		t.Errorf("expected two RETURNs\n%s", p.DumpString())
 	}
 }
 
@@ -755,9 +756,10 @@ func TestControlStructureTooLong_ForNum(t *testing.T) {
 }
 
 // TestControlStructureTooLong_ForNumJustFits verifies that a numeric for loop
-// with exactly MaxArgBx body instructions compiles successfully.
+// with the longest body FORLOOP can jump back over compiles, as in luac, and
+// that one more instruction does not.
 func TestControlStructureTooLong_ForNumJustFits(t *testing.T) {
-	n := MaxArgBx // 131071 -- exactly at the limit
+	n := MaxArgBx - 1
 	body := strings.Repeat("a=1\n", n)
 	src := "local a\nfor i=1,1 do\n" + body + "end\n"
 
@@ -768,6 +770,14 @@ func TestControlStructureTooLong_ForNumJustFits(t *testing.T) {
 	_, err = Compile("<test>", block)
 	if err != nil {
 		t.Fatalf("unexpected compile error: %v", err)
+	}
+
+	block, err = parser.Parse("<test>", "local a\nfor i=1,1 do\n"+body+"a=1\nend\n")
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	if _, err = Compile("<test>", block); err == nil {
+		t.Error("a body of MaxArgBx instructions compiled")
 	}
 }
 

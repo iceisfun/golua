@@ -327,67 +327,67 @@ func TestFusedConditionShapes(t *testing.T) {
 			// (7 instructions) for the condition alone.
 			name: "if register compare",
 			src:  "local function f(a,b,c) if a < b then c = 1 end return c end",
-			want: []string{"LT", "JMP", "LOADI", "MOVE", "RETURN1"},
+			want: []string{"LT", "JMP", "LOADI", "MOVE", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "if immediate equality",
 			src:  "local function f(d) if d == 0 then return 1 end return 2 end",
-			want: []string{"EQI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+			want: []string{"EQI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "if string equality",
 			src:  "local function f(s) if s == 'foo' then return 1 end return 2 end",
-			want: []string{"EQK", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+			want: []string{"EQK", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "while immediate compare",
 			src:  "local function f(x) while x < 100 do x = x + 1 end return x end",
-			want: []string{"LTI", "JMP", "ADDI", "MMBINI", "JMP", "MOVE", "RETURN1"},
+			want: []string{"LTI", "JMP", "ADDI", "MMBINI", "JMP", "MOVE", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "repeat immediate compare",
 			src:  "local function f(x) repeat x = x - 1 until x < 0 return x end",
-			want: []string{"ADDI", "MMBINI", "LTI", "JMP", "MOVE", "RETURN1"},
+			want: []string{"ADDI", "MMBINI", "LTI", "JMP", "MOVE", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "not local flips the test sense",
 			src:  "local function f(a) if not a then return 1 end return 2 end",
-			want: []string{"TEST", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+			want: []string{"TEST", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "parenthesised comparison stays fused",
 			src:  "local function f(a,b) if (a < b) then return 1 end return 2 end",
-			want: []string{"LT", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+			want: []string{"LT", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "constant on the left flips the mnemonic",
 			src:  "local function f(x) if 5 < x then return 1 end return 2 end",
-			want: []string{"GTI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+			want: []string{"GTI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "greater-than with constant on the right",
 			src:  "local function f(x) if x > 5 then return 1 end return 2 end",
-			want: []string{"GTI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+			want: []string{"GTI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "greater-equal with constant on the right",
 			src:  "local function f(x) if x >= 5 then return 1 end return 2 end",
-			want: []string{"GEI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+			want: []string{"GEI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "less-equal with constant on the right",
 			src:  "local function f(x) if x <= 5 then return 1 end return 2 end",
-			want: []string{"LEI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+			want: []string{"LEI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "constant on the left of <=",
 			src:  "local function f(x) if 5 <= x then return 1 end return 2 end",
-			want: []string{"GEI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+			want: []string{"GEI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "and of a local and a comparison",
 			src:  "local function f(a,b) if a and b < 3 then return 1 end return 2 end",
-			want: []string{"TEST", "JMP", "LTI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+			want: []string{"TEST", "JMP", "LTI", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "or inside and",
@@ -397,7 +397,7 @@ func TestFusedConditionShapes(t *testing.T) {
 		{
 			name: "not over or",
 			src:  "local function f(a,b) if not (a or b) then return 1 end return 2 end",
-			want: []string{"TEST", "JMP", "TEST", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+			want: []string{"TEST", "JMP", "TEST", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1", "RETURN0"},
 		},
 		{
 			name: "repeat until with and",
@@ -407,7 +407,7 @@ func TestFusedConditionShapes(t *testing.T) {
 		{
 			name: "constant operand that cannot decide emits no test",
 			src:  "local function f(a) if a and 1 then return 1 end return 2 end",
-			want: []string{"TEST", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1"},
+			want: []string{"TEST", "JMP", "LOADI", "RETURN1", "LOADI", "RETURN1", "RETURN0"},
 		},
 	}
 
@@ -888,7 +888,7 @@ func TestCountHookInstructionCounts(t *testing.T) {
 		// not an assertion, because a few unrelated shape differences remain
 		// (see tests/doctest/compiler_count_hook_shapes.lua).
 		{"if immediate", "local d = 0\nif d == 0 then d = 1 end", 6, 6, 10},
-		{"while immediate", "local x = 0\nwhile x < 4 do x = x + 1 end", 18, 17, 42},
+		{"while immediate", "local x = 0\nwhile x < 4 do x = x + 1 end", 17, 17, 42},
 		{"repeat immediate", "local x = 4\nrepeat x = x - 1 until x < 1", 15, 12, 35},
 		{"and/or", "local a, b = 1, nil\nif a and (b or a > 0) then b = a end", 9, 9, 14},
 	}

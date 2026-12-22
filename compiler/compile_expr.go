@@ -276,7 +276,17 @@ func (c *compiler) compileExprStep(expr ast.Expr, reg int, pend *[]pendItem) {
 		if closureLine == 0 {
 			closureLine = e.P.Line
 		}
-		fs.emit(ABx(OP_CLOSURE, reg, protoIdx), closureLine)
+		if reg < fs.regTop() {
+			// As in reference, a new function goes to the top of the stack
+			// first: in the reference VM a collection right after OP_CLOSURE
+			// clears every register above its target.
+			tmp := fs.reserveReg()
+			fs.emit(ABx(OP_CLOSURE, tmp, protoIdx), closureLine)
+			fs.emit(ABC(OP_MOVE, reg, tmp, 0, 0), closureLine)
+			fs.freeReg = tmp
+		} else {
+			fs.emit(ABx(OP_CLOSURE, reg, protoIdx), closureLine)
+		}
 
 	case *ast.TableConstructor: // e.g. {1, 2, key="val"}
 		// When reg holds a live local (reassignment target), compiling the
@@ -316,7 +326,7 @@ func (c *compiler) compileExprStep(expr ast.Expr, reg int, pend *[]pendItem) {
 		if !fs.proto.IsVarArg {
 			c.error(e, "cannot use '...' outside a vararg function near '...'")
 		}
-		fs.emit(ABC(OP_VARARG, reg, 0, 2, 0), e.P.Line) // C=2 → 1 result
+		fs.emitVarArg(reg, 2, e.P.Line) // C=2 → 1 result
 
 	default:
 		c.error(expr, "unhandled expression type %T", expr)
@@ -357,7 +367,7 @@ func (c *compiler) compileExprMultiRet(expr ast.Expr, n int) {
 		if n > 0 {
 			vc = n + 1
 		}
-		fs.emit(ABC(OP_VARARG, base, 0, vc, 0), e.P.Line)
+		fs.emitVarArg(base, vc, e.P.Line)
 		return
 
 	default:
@@ -368,6 +378,17 @@ func (c *compiler) compileExprMultiRet(expr ast.Expr, n int) {
 			fs.emit(ABC(OP_LOADNIL, base+1, n-2, 0, 0), expr.Pos().Line)
 		}
 	}
+}
+
+// emitVarArg emits OP_VARARG loading into reg and up (C=0 → all values). A
+// function with a named vararg reads them from its table, and k and B say so and
+// where it is; GoLua's VM knows both from the prototype.
+func (fs *funcState) emitVarArg(reg, vc, line int) {
+	if fs.proto.HasNamedVarArg {
+		fs.emit(ABC(OP_VARARG, reg, fs.proto.VarArgReg, vc, 1), line)
+		return
+	}
+	fs.emit(ABC(OP_VARARG, reg, 0, vc, 0), line)
 }
 
 // ---------------------------------------------------------------------------
@@ -1350,8 +1371,14 @@ func (c *compiler) compileConcat(e *ast.BinopExpr, reg int) {
 	exprs := c.flattenConcat(e)
 
 	// Use freeReg as base to avoid clobbering existing locals/for-loop state.
-	// If reg < freeReg, we need to work in temporary space and MOVE result back.
+	// If reg < freeReg, we need to work in temporary space and MOVE result back,
+	// unless reg is a temporary on top of the stack, reserved for this value.
+	// Then the operands go right there, as in reference: whatever reg held is
+	// gone before the OP_CONCAT, which may start a collection.
 	base := fs.freeReg
+	if reg == base-1 && reg >= fs.regTop() {
+		base = reg
+	}
 	needMove := reg < base
 
 	for i, expr := range exprs {
@@ -2060,22 +2087,17 @@ func (c *compiler) compileTableConstructor(e *ast.TableConstructor, reg int) {
 	// Use IvABC format: vB (6 bits) = hash log, vC (10 bits) = array size
 	vB := hashLog
 	vC := nArr
-	k := 0
+	k, extra := 0, 0
 	if vC > MaxArgVC {
-		// Need EXTRAARG for array size
+		// The EXTRAARG holds the high bits of the array size.
 		k = 1
-		vC = 0
+		extra = min(vC/(MaxArgVC+1), MaxArgAx)
+		vC %= MaxArgVC + 1
 	}
-	inst := Instruction(uint32(OP_NEWTABLE)<<PosOP |
-		uint32(reg)<<PosA |
-		uint32(vB)<<16 |
-		uint32(vC)<<22 |
-		uint32(k)<<PosK)
-	fs.emit(inst, line)
-
-	if k == 1 {
-		fs.emit(Ax(OP_EXTRAARG, nArr), line)
-	}
+	fs.emit(vABC(OP_NEWTABLE, reg, vB, vC, k), line)
+	// There is an EXTRAARG even when it holds nothing: the reference VM always
+	// skips the instruction after a NEWTABLE.
+	fs.emit(Ax(OP_EXTRAARG, extra), line)
 
 	// Find the last array-style field to check if it's multi-return.
 	// Multi-return expansion only happens if the call/vararg is the very

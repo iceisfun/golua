@@ -44,14 +44,16 @@ func stringDump(v *vm.VM) int {
 // the source name last).
 //
 // The container format matches, so a chunk produced by luac5.5.0 survives a
-// load-and-dump round trip byte for byte. The same is NOT true of a chunk
-// GoLua compiled from source: the two code generators disagree about the
-// instruction stream itself -- GoLua omits the EXTRAARG that must follow
-// OP_NEWTABLE, does not apply luaK_finish's rewriting of a vararg function's
-// final return, and orders constants differently, which also moves
-// maxstacksize and the local-variable ranges. Reference Lua would therefore
-// mis-execute a GoLua dump even though it parses cleanly, so do not feed one
-// to it.
+// load-and-dump round trip byte for byte. A chunk GoLua compiled from source is
+// not byte-identical to luac's, since the two code generators choose different
+// instructions and order constants differently, but its code follows the rules
+// the reference VM relies on, so Lua 5.5 runs it.
+//
+// The code is written the way the function has it. A function loaded from a
+// dump made by GoLua up to v2.0.6 is therefore dumped in the form that version
+// used, which GoLua still runs but reference Lua does not: it lacks the
+// EXTRAARG after OP_NEWTABLE, among other things. Only compiling the source
+// again brings it up to date.
 func dumpProto(p *compiler.Proto, strip bool) []byte {
 	var buf bytes.Buffer
 	d := &dumper{w: &buf, strip: strip, saved: map[string]int{}}

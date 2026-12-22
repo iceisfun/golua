@@ -32,11 +32,7 @@ end
 -- from TFORPREP, and every TFORLOOP from TFORCALL, with a goto that skips
 -- the count hook, and GoLua now leaves them uncounted too. (The count was
 -- 42, then 40 after the ADDI in-place fix, then 37, then 25, then 23 since
--- a successful ADDI skips its MMBINI as reference's does.) The per-event
--- lines still differ in one place: on the last iterator call, GoLua counts
--- the JMP after the comparison (reference runs it inline with donextjump),
--- and that JMP leaves the function without the trailing RETURN0 reference
--- emits and counts.
+-- a successful ADDI skips its MMBINI as reference's does.)
 do
     local function iter(_, i)
         if i < 2 then

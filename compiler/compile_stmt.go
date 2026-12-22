@@ -93,7 +93,7 @@ func (c *compiler) compileChunk(source string, block *ast.Block) *Proto {
 	if block != nil && len(block.Stmts) > 0 {
 		lastLine = stmtEndLine(block.Stmts[len(block.Stmts)-1])
 	}
-	fs.emit(ABC(OP_RETURN0, 0, 0, 0, 0), lastLine)
+	fs.emit(ABC(OP_RETURN0, fs.regTop(), 0, 0, 0), lastLine)
 	// LastLine stays 0 for the main chunk (set at proto init).
 	// Lua 5.4 always reports lastlinedefined=0 for the top-level function.
 	// closeLine drives the "no visible label" (unresolved goto) error, which
@@ -1295,7 +1295,7 @@ func (c *compiler) compileReturnStmt(s *ast.ReturnStmt) {
 	line := s.P.Line
 
 	if len(s.Values) == 0 {
-		fs.emit(ABC(OP_RETURN0, 0, 0, 0, 0), line)
+		fs.emit(ABC(OP_RETURN0, fs.regTop(), 0, 0, 0), line)
 		return
 	}
 	// Reference retstat calls luaK_ret after the explist is parsed, so the
@@ -1307,6 +1307,11 @@ func (c *compiler) compileReturnStmt(s *ast.ReturnStmt) {
 		// variables in scope, because they must be closed after the called
 		// function returns. Captured upvalues are fine: OP_TAILCALL closes
 		// them before entering the new frame.
+		//
+		// A RETURN of all results follows the TAILCALL. GoLua's VM never gets
+		// there, but the reference VM does when the callee is a C function that
+		// yields: it has no frame to hand over, so once resumed it returns to
+		// the caller.
 		if !fs.needsCloseTBC(0) {
 			if call, ok := s.Values[0].(*ast.FuncCallExpr); ok {
 				base := fs.freeReg
@@ -1320,6 +1325,7 @@ func (c *compiler) compileReturnStmt(s *ast.ReturnStmt) {
 				if inst.OpCode() == OP_CALL {
 					fs.proto.Code[lastPC] = ABC(OP_TAILCALL, inst.A(), inst.B(), 0, 0)
 				}
+				fs.emit(ABC(OP_RETURN, base, 0, 0, 0), line)
 				return
 			} else if call, ok := s.Values[0].(*ast.MethodCallExpr); ok {
 				base := fs.freeReg
@@ -1331,6 +1337,7 @@ func (c *compiler) compileReturnStmt(s *ast.ReturnStmt) {
 				if inst.OpCode() == OP_CALL {
 					fs.proto.Code[lastPC] = ABC(OP_TAILCALL, inst.A(), inst.B(), 0, 0)
 				}
+				fs.emit(ABC(OP_RETURN, base, 0, 0, 0), line)
 				return
 			}
 		}
@@ -1949,17 +1956,10 @@ func (c *compiler) compileFunc(fe *ast.FuncExpr, line int) int {
 	}
 	fs.proto.LastLine = lastLine
 
-	// Check if last instruction is already a return
-	needReturn := true
-	if len(fs.proto.Code) > 0 {
-		last := fs.proto.Code[len(fs.proto.Code)-1].OpCode()
-		if last == OP_RETURN || last == OP_RETURN0 || last == OP_RETURN1 || last == OP_TAILCALL {
-			needReturn = false
-		}
-	}
-	if needReturn {
-		fs.emit(ABC(OP_RETURN0, 0, 0, 0, 0), lastLine)
-	}
+	// The code always ends in this return, even after an explicit one: that one
+	// may sit in a branch another path jumps past, and nothing else stops the
+	// reference VM at the end of the code.
+	fs.emit(ABC(OP_RETURN0, fs.regTop(), 0, 0, 0), lastLine)
 
 	fs.closeLine = lastLine
 	c.leaveScope(lastLine)

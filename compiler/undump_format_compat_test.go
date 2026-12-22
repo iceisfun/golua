@@ -11,10 +11,8 @@ package compiler_test
 // vararg bitfield (a named vararg, "... name") is a Lua 5.5 construct with a
 // flag of its own, PF_VATAB.
 //
-// Reference bytecode is never executed by reference Lua here, and GoLua's
-// dumps are never handed to it: reference ships no bytecode verifier, so
-// feeding it foreign chunks is a segfault waiting to happen. Only bytes on
-// disk are compared.
+// Only bytes on disk are compared here. dump_reference_exec_test.go has
+// reference Lua run GoLua's dumps.
 
 import (
 	"bytes"
@@ -346,13 +344,10 @@ func TestDumpOfLuacChunkIsByteIdentical(t *testing.T) {
 
 // TestDumpVsLuacDivergesOnlyInGeneratedCode records the state of the other
 // direction: GoLua's dump of a source file is not byte-identical to luac's,
-// because the two code generators emit different instructions — GoLua has no
-// equivalent of luaK_finish's rewrite of a vararg function's final
-// RETURN0/RETURN1 into RETURN with C = numparams+1 (its VM keeps varargs in a
-// Go slice instead of hidden stack slots), it does not append the extra RETURN
-// after a tail call, and it assigns OP_VARARGPREP a different line. Those are
-// code-generator differences, not format differences: everything the container
-// carries about a function matches field for field.
+// because the two code generators choose different instructions and order
+// constants differently. Those are code-generator differences, not format
+// differences: everything the container carries about a function matches field
+// for field.
 //
 // This test pins that boundary, so a future divergence in the *format* cannot
 // hide behind the known code-generator gap.

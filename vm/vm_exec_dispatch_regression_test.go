@@ -3,6 +3,9 @@ package vm
 import (
 	"strings"
 	"testing"
+
+	"github.com/iceisfun/golua/v2/compiler"
+	"github.com/iceisfun/golua/v2/parser"
 )
 
 // setmetaGlobal installs a minimal `setmeta(t, mt)` helper so these tests can
@@ -216,21 +219,36 @@ return sum`)
 	}
 }
 
-// A Lua iterator whose body ends in an `if` that returns leaves the proto
-// without a trailing OP_RETURN0, and running off the end of the code skipped
-// the return event entirely.
+// A function whose body ends in an `if` that returns has no return after it in
+// a chunk dumped by GoLua up to v2.0.6, and running off the end of the code
+// skipped the return event entirely.
 func TestFallOffEndFiresReturnHook(t *testing.T) {
 	v := New()
 	var log []hookEvent
 	recordHooks(v, HookMaskCall|HookMaskReturn, &log)
 
-	if _, err := runWithVM(t, v, `
+	block, err := parser.Parse("test", `
 local i = 0
 local function iter(s, c)
 	i = i + 1
 	if i <= 2 then return i, i end
 end
-for k in iter, {} do end`); err != nil {
+for k in iter, {} do end`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proto, err := compiler.Compile("test", block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Give iter the form it had then.
+	iter := proto.Protos[0]
+	last := len(iter.Code) - 1
+	if op := iter.Code[last].OpCode(); op != compiler.OP_RETURN0 {
+		t.Fatalf("iter ends with %s, want RETURN0", compiler.OpName(op))
+	}
+	iter.Code, iter.Lines = iter.Code[:last], iter.Lines[:last]
+	if _, err := v.Run(proto); err != nil {
 		t.Fatalf("runtime error: %v", err)
 	}
 	var calls, returns int

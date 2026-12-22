@@ -61,9 +61,9 @@ This allows Go code embedding GoLua to propagate cancellation and deadlines thro
 
 ## Binary Chunk Loading
 
-**Behavior:** `string.dump()` produces Lua 5.4 format bytecode, and `load()`, `loadfile()`, and `dofile()` can reload binary chunks. The `mode` parameter (`"b"`, `"t"`, `"bt"`) controls whether binary, text, or both are accepted, matching Lua 5.4 semantics.
+**Behavior:** `string.dump()` produces Lua 5.5 format bytecode, and `load()`, `loadfile()`, and `dofile()` can reload binary chunks. The `mode` parameter (`"b"`, `"t"`, `"bt"`) controls whether binary, text, or both are accepted, matching Lua 5.5 semantics.
 
-**Implementation:** `compiler/undump.go` implements a full Lua 5.4 binary chunk deserializer. Header fields (version, format, sizes, endianness) are validated before loading.
+**Implementation:** `compiler/undump.go` implements a full Lua 5.5 binary chunk deserializer. Header fields (version, format, sizes, endianness) are validated before loading.
 
 ## UTF-8 Extended Range
 

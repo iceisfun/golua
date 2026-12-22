@@ -538,6 +538,7 @@ func (c *compiler) closeFuncState() *Proto {
 	sort.Stable(locVarOrder{p.Locals, fs.locRegs})
 
 	threadJumps(p.Code)
+	finishReturns(p)
 
 	p.MaxStack = fs.maxReg
 	p.Upvalues = fs.upvalues
@@ -727,12 +728,18 @@ func (c *compiler) fixDischargedLine(expr ast.Expr, line int) {
 		fs.fixLineAt(pc, line)
 		pc--
 	}
+	extra := pc >= 1 && code[pc].OpCode() == OP_EXTRAARG
+	if extra {
+		pc--
+	}
 	if pc < 0 {
 		return
 	}
-	op := OpCode(fs.proto.Code[pc] & 0x7F)
-	if isDischargeOp(op) && c.earlyLoadLine(expr) == 0 {
+	if isDischargeOp(code[pc].OpCode()) && c.earlyLoadLine(expr) == 0 {
 		fs.fixLineAt(pc, line)
+		if extra {
+			fs.fixLineAt(pc+1, line)
+		}
 	}
 }
 
@@ -746,10 +753,19 @@ func (fs *funcState) loadConstant(reg int, kIdx int, line int) {
 	}
 }
 
-// emitGetTabUp emits OP_GETTABUP or, when kIdx > MaxArgC, a fallback
-// sequence (GETUPVAL + LOADK/LOADKX + GETTABLE) that avoids 8-bit overflow.
+// fieldKey reports whether constant kIdx can be the key operand of a field
+// instruction (OP_GETFIELD, OP_SETTABUP, OP_SELF, ...): its index must fit the
+// 8-bit field and it must be a short string. GoLua's VM takes a string of any
+// length there, but the reference VM looks the key up by identity, which only
+// holds for the short strings it interns (lcode.c isKstr).
+func (fs *funcState) fieldKey(kIdx int) bool {
+	return kIdx <= MaxArgC && len(fs.proto.Constants[kIdx].SVal) <= maxShortLen
+}
+
+// emitGetTabUp emits OP_GETTABUP or, when kIdx is no fieldKey, a fallback
+// sequence (GETUPVAL + LOADK/LOADKX + GETTABLE).
 func (fs *funcState) emitGetTabUp(reg, upIdx, kIdx int, line int) {
-	if kIdx <= MaxArgC {
+	if fs.fieldKey(kIdx) {
 		fs.emit(ABC(OP_GETTABUP, reg, upIdx, kIdx, 0), line)
 		return
 	}
@@ -762,10 +778,10 @@ func (fs *funcState) emitGetTabUp(reg, upIdx, kIdx int, line int) {
 	fs.freeReg = saved
 }
 
-// emitGetField emits OP_GETFIELD or, when kIdx > MaxArgC, a fallback
+// emitGetField emits OP_GETFIELD or, when kIdx is no fieldKey, a fallback
 // sequence (LOADK/LOADKX + GETTABLE).
 func (fs *funcState) emitGetField(reg, tableReg, kIdx int, line int) {
-	if kIdx <= MaxArgC {
+	if fs.fieldKey(kIdx) {
 		fs.emit(ABC(OP_GETFIELD, reg, tableReg, kIdx, 0), line)
 		return
 	}
@@ -776,11 +792,11 @@ func (fs *funcState) emitGetField(reg, tableReg, kIdx int, line int) {
 	fs.freeReg = saved
 }
 
-// emitSetTabUp emits OP_SETTABUP or, when kIdx > MaxArgC, a fallback
+// emitSetTabUp emits OP_SETTABUP or, when kIdx is no fieldKey, a fallback
 // sequence (GETUPVAL + LOADK/LOADKX + SETTABLE). The value operand is a
 // register when valK == 0 or a constant index when valK == 1 (the k flag).
 func (fs *funcState) emitSetTabUp(upIdx, kIdx, valC, valK int, line int) {
-	if kIdx <= MaxArgC {
+	if fs.fieldKey(kIdx) {
 		fs.emit(ABC(OP_SETTABUP, upIdx, kIdx, valC, valK), line)
 		return
 	}
@@ -793,11 +809,11 @@ func (fs *funcState) emitSetTabUp(upIdx, kIdx, valC, valK int, line int) {
 	fs.freeReg = saved
 }
 
-// emitSetField emits OP_SETFIELD or, when kIdx > MaxArgC, a fallback
+// emitSetField emits OP_SETFIELD or, when kIdx is no fieldKey, a fallback
 // sequence (LOADK/LOADKX + SETTABLE). The value operand is a register when
 // valK == 0 or a constant index when valK == 1 (the k flag).
 func (fs *funcState) emitSetField(tableReg, kIdx, valC, valK int, line int) {
-	if kIdx <= MaxArgC {
+	if fs.fieldKey(kIdx) {
 		fs.emit(ABC(OP_SETFIELD, tableReg, kIdx, valC, valK), line)
 		return
 	}
@@ -808,10 +824,10 @@ func (fs *funcState) emitSetField(tableReg, kIdx, valC, valK int, line int) {
 	fs.freeReg = saved
 }
 
-// emitSelf emits OP_SELF or, when kIdx > MaxArgC, a fallback
+// emitSelf emits OP_SELF or, when kIdx is no fieldKey, a fallback
 // sequence (MOVE + LOADK/LOADKX + GETTABLE).
 func (fs *funcState) emitSelf(base, objReg, kIdx int, line int) {
-	if kIdx <= MaxArgC {
+	if fs.fieldKey(kIdx) {
 		fs.emit(ABC(OP_SELF, base, objReg, kIdx, 0), line)
 		return
 	}
@@ -1313,6 +1329,51 @@ func threadJumps(code []Instruction) {
 		}
 		if offset := target - (pc + 1); offset >= MinSJ && offset <= MaxSJ {
 			code[pc] = inst.SetSJ(offset)
+		}
+	}
+}
+
+// finishReturns gives the instructions that leave p the operands the reference
+// VM needs, as reference Lua's luaK_finish does. GoLua's own VM works out both
+// facts at run time and ignores these operands, but string.dump writes the code
+// out for either VM to run.
+//
+// k says that the function has variables that may need closing, which OP_RETURN0
+// and OP_RETURN1 never do. C, when not zero, says that the function keeps its
+// extra arguments hidden below the frame and has C-1 fixed parameters: the
+// reference VM needs the count to find the frame's real start.
+func finishReturns(p *Proto) {
+	needClose := false
+	for _, sub := range p.Protos {
+		for _, uv := range sub.Upvalues {
+			needClose = needClose || uv.InStack
+		}
+	}
+	for _, inst := range p.Code {
+		if op := inst.OpCode(); op == OP_TBC || op == OP_TFORPREP {
+			needClose = true
+			break
+		}
+	}
+	hidden := p.IsVarArg && !p.HasNamedVarArg
+	if !needClose && !hidden {
+		return
+	}
+	k, c := 0, 0
+	if needClose {
+		k = 1
+	}
+	if hidden {
+		c = p.NumParams + 1
+	}
+	for pc, inst := range p.Code {
+		switch inst.OpCode() {
+		case OP_RETURN0:
+			p.Code[pc] = ABC(OP_RETURN, inst.A(), 1, c, k)
+		case OP_RETURN1:
+			p.Code[pc] = ABC(OP_RETURN, inst.A(), 2, c, k)
+		case OP_RETURN, OP_TAILCALL:
+			p.Code[pc] = ABC(inst.OpCode(), inst.A(), inst.B(), c, k)
 		}
 	}
 }

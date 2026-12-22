@@ -3,15 +3,14 @@ package compiler_test
 // Execution compatibility with PUC-Rio Lua 5.5 binary chunks.
 //
 // A few instruction forms are reachable only from a reference chunk: GoLua's
-// own code generator resolves arithmetic metamethods inside the arithmetic
-// instruction and never emits the OP_MMBIN* follow-ups, and it emits neither
-// shift-immediate opcode. Loading a luac chunk is the only way those reach the
-// interpreter, so it is the only way to test them.
+// own code generator emits no arithmetic with a constant operand, neither
+// shift-immediate opcode, and no OP_GETVARG. Loading a luac chunk is the only
+// way those reach the interpreter, so it is the only way to test them.
 //
 // Each case here pairs the chunk's behaviour with the same source compiled by
 // GoLua: the two must agree, and both must agree with what reference Lua prints
-// for that source (recorded in the expectations below). Reference Lua is never
-// handed GoLua's bytecode — it ships no verifier.
+// for that source (recorded in the expectations below). The other direction is
+// in dump_reference_exec_test.go.
 
 import (
 	"testing"

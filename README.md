@@ -827,7 +827,7 @@ Current compatibility notes and intentional boundaries:
 - No C module loading — standard C Lua modules (.so/.dll) are compiled against the PUC-Rio C API and are not compatible with GoLua's VM. `package.loadlib` is nil by default; setting a [`LuaLoadLibProvider`](docs/loadlib_provider.md) lets the host provide Go-native bindings or cgo-bridged libraries under the same API surface. `require` loads Lua modules via `LuaCodeProvider`.
 - No `io.stdin`/`io.stdout`/`io.stderr` in the library by default (the CLI at `cmd/lua` provides full stdio via its environment, but `vm.New()` does not to maintain the sandbox)
 - No `io.write` in `JailedIoProvider` (read-only by design; use `FullIoProvider` for read-write access)
-- `load(string.dump(f))` round-tripping works within GoLua. Binary chunk format targets Lua 5.5; cross-loading with other Lua implementations may not work due to bytecode differences.
+- `load(string.dump(f))` round-tripping works within GoLua. Binary chunks use the Lua 5.5 format, so GoLua loads `luac` 5.5 output and Lua 5.5 loads GoLua's. Chunks dumped by GoLua v2.0.6 or earlier still load in GoLua, but Lua 5.5 misruns them: dump them again from source.
 - `os.setlocale` only supports the `"C"` locale — Go has no native locale support. Queries return `"C"` and setting any other locale returns `nil`.
 - GC behavior differs from C Lua — GoLua delegates garbage collection entirely to Go's runtime GC. `collectgarbage("collect")` triggers `runtime.GC()` but Go's GC timing is non-deterministic, so tests that depend on exact finalization order or count may not pass.
 - VM instances are isolated but not safe for concurrent mutation from multiple goroutines without external synchronization.

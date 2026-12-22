@@ -516,7 +516,7 @@ func (c *compiler) compileForNumStmt(s *ast.ForNumStmt) {
 
 	// Patch FORPREP to jump to FORLOOP
 	bodyLen := loopPC - forPrepPC - 1
-	if bodyLen > MaxArgBx {
+	if bodyLen+1 > MaxArgBx { // the length FORLOOP jumps back in a dump
 		c.errorAtLine(s.End().Line, errControlStructureTooLong)
 	}
 	fs.proto.Code[forPrepPC] = fs.proto.Code[forPrepPC].SetBx(bodyLen)
@@ -629,6 +629,9 @@ func (c *compiler) compileForInStmt(s *ast.ForInStmt) {
 	// base+2 is the closing variable (after the TFORPREP swap); mark it
 	// <close> so leaveScope emits the loop-end OP_CLOSE that fires __close.
 	fs.addLocal(localVar{name: forStateVarName, reg: base + 2, startPC: localStartPC, attrib: attribClose})
+	// The iterator is called at base+3 with two arguments (reference forlist:
+	// "extra space to call iterator").
+	fs.maxReg = max(fs.maxReg, min(base+6, MaxArgA))
 
 	// TFORPREP — like FORPREP, stamped with the line of 'do' (and so is
 	// the error for a closing value that is not closable).
@@ -705,7 +708,7 @@ func (c *compiler) compileForInStmt(s *ast.ForInStmt) {
 
 	// Patch TFORLOOP to jump back to loop body (after TFORPREP)
 	backLen := tforLoopPC - tforPrepPC - 1
-	if backLen > MaxArgBx {
+	if backLen+1 > MaxArgBx { // see FORLOOP
 		c.errorAtLine(s.End().Line, errControlStructureTooLong)
 	}
 	fs.proto.Code[tforLoopPC] = fs.proto.Code[tforLoopPC].SetBx(backLen)

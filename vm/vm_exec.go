@@ -235,11 +235,11 @@ mainLoop:
 
 		if frame.pc >= len(code) {
 			// The frame ran off the end of its code instead of executing a
-			// return (a body whose last statement is an `if` ending in
-			// `return` carries no trailing OP_RETURN0). Reference protos
-			// always end in a return instruction, so the return event must
-			// still fire here — otherwise hook-based counters lose one event
-			// per call to such a function.
+			// return. Only a chunk dumped by GoLua up to v2.0.6 can do so: a
+			// body whose last statement is an `if` ending in `return` had no
+			// return after it then. The return event must still fire here —
+			// otherwise hook-based counters lose one event per call to such
+			// a function.
 			if vm.hookMask&HookMaskReturn != 0 && !vm.inHook {
 				lastPC := len(code) - 1
 				if lastPC < 0 {
@@ -735,9 +735,17 @@ mainLoop:
 				// IvABC: vB (bits 16-21, 6 bits) = hash log, vC (bits 22-31, 10 bits) = array size
 				vB := inst.VB()
 				vC := inst.VC()
-				if inst.K() != 0 {
-					// Array size in next EXTRAARG instruction
-					vC = code[pc].Ax()
+				// An EXTRAARG follows, with the high bits of the array size if
+				// k is set. Chunks dumped by GoLua up to v2.0.6 have one only if
+				// k is set, holding the whole size (over MaxArgVC) with vC zero.
+				if pc < len(code) && code[pc].OpCode() == compiler.OP_EXTRAARG {
+					if inst.K() != 0 {
+						extra := code[pc].Ax()
+						if vC != 0 || extra <= compiler.MaxArgVC {
+							extra *= compiler.MaxArgVC + 1
+						}
+						vC += extra
+					}
 					pc++
 				}
 				nHash := 0
@@ -2616,10 +2624,11 @@ mainLoop:
 		condJump:
 			// A conditional instruction skips the next one unless cond matches
 			// its k bit. The next one is a jump, so take it right away when that
-			// needs neither an interrupt poll nor a hook.
+			// needs no interrupt poll. Like reference's donextjump, that gives
+			// the jump no hook events of its own.
 			if cond != (inst.K() == 1) {
 				pc++
-			} else if uint(pc) < uint(len(code)) && !hooked {
+			} else if uint(pc) < uint(len(code)) {
 				if jmp := code[pc]; jmp.OpCode() == compiler.OP_JMP && jmp.SJ() >= 0 {
 					pc += 1 + jmp.SJ()
 				}

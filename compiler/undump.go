@@ -259,7 +259,7 @@ func (u *undumper) checkHeader() error {
 
 // Operand conventions that differ between the reference Lua 5.5 encoding and
 // GoLua's VM. Everything else about an instruction word — opcode numbering,
-// field widths, field positions — is identical, so only these four cases are
+// field widths, field positions — is identical, so only these cases are
 // translated at the format boundary. Translating here (rather than in the VM)
 // keeps the running interpreter on its own conventions while the binary format
 // stays exactly reference's; CodeFromRef and CodeToRef are inverses over every
@@ -346,7 +346,11 @@ func CodeFromRef(code []Instruction) error {
 			// A back jump of zero would target the loop instruction itself and
 			// cannot come from a compiler; leave such a value alone rather
 			// than wrapping it around the Bx field.
-			if bx := inst.Bx(); bx > 0 {
+			bx := inst.Bx()
+			if bx == MaxArgBx && !isLoopPrep(code, i-bx) {
+				return fmt.Errorf("%s jump does not fit", OpName(op))
+			}
+			if bx > 0 {
 				code[i] = ABx(op, inst.A(), bx-1)
 			}
 		case OP_SETLIST:
@@ -392,6 +396,19 @@ func CodeFromRef(code []Instruction) error {
 		}
 	}
 	return nil
+}
+
+// isLoopPrep reports whether the instruction at pc prepares a loop, as the one
+// before the target of a loop's back jump does. It tells the longest back jump
+// that Bx can hold from one that is a single instruction longer: GoLua up to
+// v2.0.6 compiled such a loop, but its dumps carried the jump cut short to
+// MaxArgBx, so the loop skipped the start of its body when it repeated.
+func isLoopPrep(code []Instruction, pc int) bool {
+	if pc < 0 {
+		return false
+	}
+	op := code[pc].OpCode()
+	return op == OP_FORPREP || op == OP_TFORPREP
 }
 
 // CodeToRef returns a copy of an instruction vector in the reference Lua 5.5
