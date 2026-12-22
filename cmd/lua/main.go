@@ -1,3 +1,12 @@
+// Command lua runs Lua scripts, like the reference standalone interpreter.
+//
+// Usage:
+//
+//	go run ./cmd/lua [options] [script [args]]
+//
+// It takes the reference options -e, -l, -i, -v, -E, -W, -- and -, and in
+// addition --timeout, --gc-step and --test. With no script and no -e or -v it
+// runs standard input as one chunk; there is no line-by-line REPL.
 package main
 
 import (

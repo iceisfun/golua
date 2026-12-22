@@ -42,7 +42,11 @@ const DefaultMaxMetaDepth = 2000
 const MaxCallChainDepth = 15
 
 // Limits configures execution limits for the VM.
-// Zero values mean no limit (except MaxMetaDepth, where 0 means use DefaultMaxMetaDepth).
+// Zero values mean the default for MaxCallDepth, MaxStackSlots, MaxMetaDepth and
+// CompilerLimits, and no limit or off for the other fields.
+//
+// The limits are best effort: they stop runaway scripts, but do not bound the
+// heap and are not a security boundary against hostile code.
 //
 // MaxInstructions is a budget for a VM AND every coroutine descended from it,
 // not a per-VM allowance: the checkpoint visits of the VM and of all its

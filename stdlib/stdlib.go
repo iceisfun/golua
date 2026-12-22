@@ -1,8 +1,9 @@
 // Package stdlib implements the Lua 5.5 standard library for the GoLua VM.
 //
 // Call [Open] to register all standard library functions in a VM. The
-// following modules are always registered: basic functions (print, assert,
-// type, etc.), string, math, table, coroutine, load, bit32, and utf8.
+// following are always registered: basic functions (print, assert, type, load,
+// etc.), string, math, table, coroutine, utf8, package (with require), bit32,
+// and glob.
 //
 // Conditional modules require a provider to be set on the VM before calling
 // Open:
@@ -12,7 +13,8 @@
 //   - chan: requires [vm.LuaChanProvider] (e.g. [vm.DefaultChanProvider])
 //   - time: requires [vm.LuaTimeProvider] (e.g. [vm.DefaultTimeProvider])
 //   - exec: requires [vm.LuaProcessProvider] (e.g. [vm.DefaultProcessProvider])
-//   - package.loadlib: requires [vm.LuaLoadLibProvider] (host-defined native module hook)
+//   - package.loadlib: always present, but fails with "absent" without a
+//     [vm.LuaLoadLibProvider] (host-defined native module hook)
 //
 // GoLua extensions beyond Lua 5.5: bit32 (from Lua 5.2), chan (Go channels),
 // time (millisecond timing), exec (process control), and glob (Go-style
@@ -20,16 +22,16 @@
 //
 // # Panic convention
 //
-// All stdlib NativeFuncs run inside [vm.VM.ProtectedCall] boundaries.
+// All stdlib NativeFuncs run inside [vm.VM.Run] or [vm.VM.ProtectedCall].
 // Panics are the Lua error-raising mechanism (caught by recover in
-// ProtectedCall), analogous to PUC-Rio Lua's longjmp:
+// those methods), analogous to PUC-Rio Lua's longjmp:
 //
 //   - panic("bad argument #N ...") = Lua error() for argument validation
 //   - panic(&vm.LuaError{Value: v}) = preserves non-string error objects
 //   - panic(err.Error()) = re-raises errors from nested ProtectedCalls
 //
-// These panics are intentional and always caught. They never escape to the
-// Go caller.
+// These panics are intentional. Run and ProtectedCall return them to the Go
+// caller as errors.
 //
 // Lua 5.5 Reference: §6 (standard libraries).
 package stdlib

@@ -5,14 +5,14 @@
 // constant table, upvalue descriptors, and nested child prototypes.
 //
 // The instruction set uses a register-based architecture with 7-bit opcodes
-// and five encoding formats (iABC, iABx, iAsBx, iAx, isJ). Register
-// allocation uses a linear scan over the function's local variables, with
-// freeReg tracking the next available register.
+// and six encoding formats (iABC, ivABC, iABx, iAsBx, iAx, isJ). Registers
+// are allocated as a stack, with freeReg tracking the next available register.
 //
 // Key compiler invariants:
-//   - Registers 0..N-1 hold the function's N local variables.
+//   - Each active local variable holds a register, in declaration order;
+//     compile-time constants (<const>) hold none.
 //   - Temporary expression results are allocated above local registers.
-//   - Upvalue capture follows Lua 5.4 semantics: open upvalues reference
+//   - Upvalue capture follows Lua semantics: open upvalues reference
 //     the enclosing stack, closed upvalues copy to heap on scope exit.
 //   - OP_CLOSE is emitted at scope boundaries where captured locals exist,
 //     and before goto jumps that cross local-variable declarations.

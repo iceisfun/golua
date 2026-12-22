@@ -10,7 +10,7 @@
 // # Value Representation
 //
 // Lua values are represented by the [Value] struct, a tagged union that avoids
-// interface boxing for common types (nil, bool, int, float). Tables implement
+// interface boxing for common types (nil, bool, int, float, string). Tables implement
 // the [LuaTable] interface, allowing custom virtual table implementations.
 //
 // # Error Handling

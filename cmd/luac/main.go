@@ -11,7 +11,6 @@
 //	-e string    compile the given string instead of files
 //	-tokens      also dump the token stream
 //	-ast         also dump the AST before bytecode
-//	-full        show full details (constants, locals, upvalues)
 package main
 
 import (

@@ -22,7 +22,7 @@ import (
 // [WithCaptureOutput].
 //
 // Provider interfaces control access to system resources. Without providers,
-// the corresponding stdlib modules (io, os, debug, chan, time) are not
+// the corresponding stdlib modules (io, os, debug, chan, time, exec) are not
 // registered when [stdlib.Open] is called.
 type VM struct {
 	stack     []Value     // Value stack
