@@ -7,12 +7,14 @@ Demonstrates the `LuaTable` interface and deterministic table iteration.
 ```go
 type LuaTable interface {
     Get(key Value) Value
-    Set(key Value, val Value)
-    Delete(key Value)
-    Next(key Value) (nextKey Value, val Value)
+    Set(key Value, val Value) error
+    Delete(key Value) error
+    Next(key Value) (nextKey Value, val Value, err error)
     Len() int
     Metatable() LuaTable
     SetMetatable(mt LuaTable)
+    IsThread() bool // whether this table represents a coroutine thread
+    VMRef() *VM     // coroutine VM reference, or nil
 }
 ```
 
@@ -27,7 +29,7 @@ The default implementation (`*Table`) stores hash keys in an ordered slice, so `
 
 ## Important Notes
 
-- **Mutation invalidates iteration**: Inserting or deleting keys during a `Next()` traversal may skip keys or produce duplicates.
+- **Mutation during iteration**: As in reference Lua, existing keys may be assigned or cleared during a `Next()` traversal, but adding a new key makes the traversal undefined.
 - **No implicit thread safety**: Concurrent reads are safe, but concurrent read+write requires external synchronization.
 - `Len()` returns the array part length (the `#` operator), not the total number of entries.
 

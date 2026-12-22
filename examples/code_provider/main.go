@@ -154,6 +154,7 @@ func main() {
 		log.Fatalf("Compile error: %v", err)
 	}
 
+	v.SetChunkName("main.lua") // what LoadChunk sees as caller.ScriptName
 	_, err = v.Run(proto)
 	if err != nil {
 		log.Fatalf("Runtime error: %v", err)
@@ -189,6 +190,7 @@ func main() {
 
 	block2, _ := parser.Parse("restricted.lua", restrictedSource)
 	proto2, _ := compiler.Compile("restricted.lua", block2)
+	v2.SetChunkName("restricted.lua")
 	v2.Run(proto2)
 
 	fmt.Println("\n=== Complete ===")

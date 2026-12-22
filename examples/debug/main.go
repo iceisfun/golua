@@ -1,4 +1,4 @@
-// Example: Diagnostic debug with DefaultDebugProvider
+// Example: Diagnostic debug with a read-only LuaDebugProvider
 //
 // This is NOT the standard Lua debug library. It exposes only read-only
 // diagnostic functions: traceback, stackdepth, and where. No hooks,
@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 
@@ -14,6 +15,18 @@ import (
 	"github.com/iceisfun/golua/stdlib"
 	"github.com/iceisfun/golua/vm"
 )
+
+// diagnosticDebug grants three read-only capabilities and nothing else.
+// vm.NewDefaultDebugProvider grants the whole debug library instead.
+type diagnosticDebug struct{}
+
+func (diagnosticDebug) Capabilities(ctx context.Context) vm.LuaDebugCaps {
+	return vm.LuaDebugCaps{
+		AllowTraceback:  true,
+		AllowStackDepth: true,
+		AllowWhere:      true,
+	}
+}
 
 func main() {
 	fmt.Println("=== Diagnostic Debug Provider Example ===")
@@ -65,7 +78,7 @@ func main() {
 	}
 
 	v := vm.New()
-	if err := v.SetDebugProvider(vm.NewDefaultDebugProvider()); err != nil {
+	if err := v.SetDebugProvider(diagnosticDebug{}); err != nil {
 		log.Fatalf("SetDebugProvider: %v", err)
 	}
 	stdlib.Open(v)

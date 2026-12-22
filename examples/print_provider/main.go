@@ -105,7 +105,7 @@ func main() {
 
 	// --- Demo 3: Per-VM warn isolation ---
 	fmt.Println("--- Per-VM warn isolation ---")
-	warnSource := `warn("@off") warn("should be silent")`
+	warnSource := `warn("@on") warn("@off") warn("should be silent")`
 	warnBlock, _ := parser.Parse("vm1", warnSource)
 	warnProto, _ := compiler.Compile("vm1", warnBlock)
 
@@ -127,8 +127,8 @@ func main() {
 	// vm1 turns off warnings
 	vm1.Run(warnProto)
 
-	// vm2 should still have warnings enabled
-	checkSource := `warn("vm2 still warns")`
+	// Warnings start off, as in reference Lua; vm1's flag does not reach vm2
+	checkSource := `warn("@on") warn("vm2 still warns")`
 	checkBlock, _ := parser.Parse("vm2", checkSource)
 	checkProto, _ := compiler.Compile("vm2", checkBlock)
 	vm2.Run(checkProto)

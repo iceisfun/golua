@@ -13,9 +13,9 @@ functions are exposed.
 | `debug.stackdepth()` | Returns the current call stack depth |
 | `debug.where([level])` | Returns source file and line number |
 
-## Explicitly Unsupported
+## Not Enabled
 
-The following standard Lua debug functions are **intentionally absent**:
+The example's provider leaves these capabilities off, so the functions are absent:
 
 - `debug.sethook` / `debug.gethook` — no hook support
 - `debug.getlocal` / `debug.setlocal` — no local variable access
@@ -36,22 +36,32 @@ type LuaDebugCaps struct {
     AllowTraceback  bool
     AllowStackDepth bool
     AllowWhere      bool
+    // one field per debug function; see docs/debug_provider.md
 }
 
 type LuaDebugProvider interface {
-    Capabilities() LuaDebugCaps
+    Capabilities(ctx context.Context) LuaDebugCaps
 }
 ```
 
 ## Usage
 
 ```go
+type diagnosticDebug struct{}
+
+func (diagnosticDebug) Capabilities(ctx context.Context) vm.LuaDebugCaps {
+    return vm.LuaDebugCaps{AllowTraceback: true, AllowStackDepth: true, AllowWhere: true}
+}
+
 v := vm.New()
-if err := v.SetDebugProvider(vm.NewDefaultDebugProvider()); err != nil {
+if err := v.SetDebugProvider(diagnosticDebug{}); err != nil {
     log.Fatal(err)
 }
 stdlib.Open(v)
 ```
+
+`vm.NewDefaultDebugProvider()` enables every capability, which gives a script
+the debug library including hooks and local and upvalue mutation.
 
 ## Running
 
