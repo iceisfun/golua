@@ -480,21 +480,17 @@ func (c *compiler) compileForNumStmt(s *ast.ForNumStmt) {
 	bodyLine, bodyNear := c.forBodyNextInfo(s.Body, s.EndLine)
 	fs.checkVarLimitAt(2, line, "do")
 	fs.checkVarLimitAt(3, bodyLine, bodyNear)
-	fs.locals = append(fs.locals,
-		localVar{name: forStateVarName, reg: base, startPC: fs.pc()},
-		localVar{name: forStateVarName, reg: base + 1, startPC: fs.pc()},
-	)
-	fs.nActVar += 2
+	fs.addLocal(localVar{name: forStateVarName, reg: base, startPC: fs.pc()})
+	fs.addLocal(localVar{name: forStateVarName, reg: base + 1, startPC: fs.pc()})
 
 	// The control register at base+2 is the visible loop variable, exposed as a
 	// const local (Lua 5.5: for-loop control variables are read-only).
-	fs.locals = append(fs.locals, localVar{
+	fs.addLocal(localVar{
 		name:    s.Name.Name,
 		reg:     base + 2,
 		startPC: fs.pc(),
 		attrib:  attribConst,
 	})
-	fs.nActVar++
 	// The 2 for-state slots and the loop variable stay live across a
 	// body-end label (see scopeInfo.headerLocals).
 	fs.scopes[len(fs.scopes)-1].headerLocals = 3
@@ -642,14 +638,11 @@ func (c *compiler) compileForInStmt(s *ast.ForInStmt) {
 	bodyLine, bodyNear := c.forBodyNextInfo(s.Body, s.EndLine)
 	fs.checkVarLimitAt(3, line, "do")
 	fs.checkVarLimitAt(3+len(s.Names), bodyLine, bodyNear)
-	fs.locals = append(fs.locals,
-		localVar{name: forStateVarName, reg: base, startPC: localStartPC},
-		localVar{name: forStateVarName, reg: base + 1, startPC: localStartPC},
-		// base+2 is the closing variable (after the TFORPREP swap); mark it
-		// <close> so leaveScope emits the loop-end OP_CLOSE that fires __close.
-		localVar{name: forStateVarName, reg: base + 2, startPC: localStartPC, attrib: attribClose},
-	)
-	fs.nActVar += 3
+	fs.addLocal(localVar{name: forStateVarName, reg: base, startPC: localStartPC})
+	fs.addLocal(localVar{name: forStateVarName, reg: base + 1, startPC: localStartPC})
+	// base+2 is the closing variable (after the TFORPREP swap); mark it
+	// <close> so leaveScope emits the loop-end OP_CLOSE that fires __close.
+	fs.addLocal(localVar{name: forStateVarName, reg: base + 2, startPC: localStartPC, attrib: attribClose})
 
 	// TFORPREP — like FORPREP, stamped with the line of 'do' (and so is
 	// the error for a closing value that is not closable).
@@ -677,13 +670,12 @@ func (c *compiler) compileForInStmt(s *ast.ForInStmt) {
 		if i == 0 {
 			attrib = attribConst
 		}
-		fs.locals = append(fs.locals, localVar{
+		fs.addLocal(localVar{
 			name:    name.Name,
 			reg:     reg,
 			startPC: fs.pc(),
 			attrib:  attrib,
 		})
-		fs.nActVar++
 	}
 	fs.checkRegLimit()
 	// The 3 for-state slots and the loop variables stay live across a

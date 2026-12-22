@@ -341,3 +341,53 @@ func compileSource(t *testing.T, src string) error {
 	_, err = compiler.Compile("test", block)
 	return err
 }
+
+// Inlined <const> locals have no register, so they count neither toward the
+// limit of 200 locals nor toward the register level expressions start from.
+func TestInlinedConstsUseNoRegisters(t *testing.T) {
+	decls := func(consts, locals int) string {
+		var sb strings.Builder
+		for i := 1; i <= consts; i++ {
+			fmt.Fprintf(&sb, "local K%d <const> = %d\n", i, i)
+		}
+		for i := 1; i <= locals; i++ {
+			fmt.Fprintf(&sb, "local L%d = %d\n", i, i)
+		}
+		return sb.String()
+	}
+	for _, tc := range []struct {
+		name           string
+		consts, locals int
+		tail, want     string
+	}{
+		{"numeric for", 198, 0, "local s = 0 for i = 1, 3 do s = s + i * K7 end print(s)", "42"},
+		{"generic for", 198, 0, "local s = 0 for i, v in ipairs{1, 2} do s = s + v * K7 end print(s)", "21"},
+		{"local function", 198, 0, "local s, t = 0, {} local function add(x) s = s + x * K7 end add(2) print(s)", "14"},
+		{"consts and locals", 120, 81, "local function f() return K1 + L81 end print(f())", "82"},
+		{"arithmetic", 256, 0, "local x = 2 if x*x == x+x then print('yes') end", "yes"},
+		{"arithmetic with locals", 195, 61, "if L2*L2 == L2+L2 then print(L2*L2 + L3) end", "7"},
+		{"other operators", 1000, 0, `
+local x = {a = {b = 3}}
+x = x.a
+x = x["b"] and x.b + 1 or x
+x = (x * x) + x
+print(x, x .. x, -x)`, "20\t2020\t-20"},
+	} {
+		src := decls(tc.consts, tc.locals) + tc.tail
+		if err := compileSource(t, src); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if got := runLuaCapture(t, src); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// Locals that do occupy registers are still limited, whatever the consts.
+	for _, tail := range []string{"local x", "local function x() end", "for i = 1, 2 do end", "for k in x do end"} {
+		err := compileSource(t, decls(50, 200)+tail)
+		if err == nil || !strings.Contains(err.Error(), ":251: too many local variables (limit is 200)") {
+			t.Errorf("%s: got error %v", tail, err)
+		}
+	}
+}

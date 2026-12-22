@@ -1143,12 +1143,12 @@ func (c *compiler) compileBinop(e *ast.BinopExpr, reg int, pend *[]pendItem) {
 	// snapshot the value before the other operand runs.
 	//
 	// base snapshots the register top so the epilogue can free every temp
-	// reserved here. It must not drop below nActVar: in-place operand
+	// reserved here. It must not drop below regTop: in-place operand
 	// registers sit below the temp area and must never be handed back to
 	// the allocator (the recurring freeReg bug family).
 	base := fs.freeReg
-	if base < fs.nActVar {
-		base = fs.nActVar
+	if top := fs.regTop(); base < top {
+		base = top
 	}
 	if lr, ok := plainLocalReg(fs, e.Left); ok {
 		// In-place local read: no instruction emitted, so skip
@@ -1157,7 +1157,7 @@ func (c *compiler) compileBinop(e *ast.BinopExpr, reg int, pend *[]pendItem) {
 		c.finishBinop(e, reg, base, lr, line)
 		return
 	}
-	if reg < fs.nActVar {
+	if reg < fs.regTop() {
 		// reg is a named local: use a fresh temp for the left operand so the
 		// right side can still read the local. Example: b = f(a) + b —
 		// compiling left into b's register would overwrite it before the
@@ -1630,7 +1630,7 @@ func (c *compiler) compileAnd(e *ast.BinopExpr, reg int, pend *[]pendItem) {
 		return
 	}
 
-	if reg < fs.nActVar {
+	if reg < fs.regTop() {
 		// reg is a live local (assignment target): evaluate the left operand
 		// into a fresh temp so it can't clobber the local before the right
 		// operand reads it (e.g. n = (n==0) or stack(n-1)). TESTSET copies the
@@ -1676,7 +1676,7 @@ func (c *compiler) compileReducedToRight(e *ast.BinopExpr, reg int, pend *[]pend
 	// read it, so the left operand then goes to a scratch temp (as in
 	// compileAnd); a temporary target is used in place.
 	tmp := reg
-	if reg < fs.nActVar {
+	if reg < fs.regTop() {
 		tmp = fs.reserveReg()
 	}
 	rest := func() {
@@ -1753,7 +1753,7 @@ func (c *compiler) compileOr(e *ast.BinopExpr, reg int, pend *[]pendItem) {
 		return
 	}
 
-	if reg < fs.nActVar {
+	if reg < fs.regTop() {
 		// reg is a live local: use a fresh temp for the left operand — see
 		// compileAnd.
 		tmp := fs.reserveReg()
@@ -2212,7 +2212,7 @@ func (c *compiler) compileFieldExpr(e *ast.FieldExpr, reg int, pend *[]pendItem)
 	}
 	needFree := false
 	if tableReg < 0 {
-		if reg < fs.nActVar {
+		if reg < fs.regTop() {
 			// reg is a live local (assignment target): use a fresh temp so the
 			// table sub-expression can't clobber the local prematurely.
 			tableReg = fs.reserveReg()
@@ -2305,7 +2305,7 @@ func (c *compiler) compileIndexExpr(e *ast.IndexExpr, reg int, pend *[]pendItem)
 			return
 		}
 		keyReg := reg
-		if reg < fs.nActVar {
+		if reg < fs.regTop() {
 			keyReg = fs.reserveReg()
 		}
 		c.compileExprToReg(e.Key, keyReg)
@@ -2327,7 +2327,7 @@ func (c *compiler) compileIndexExpr(e *ast.IndexExpr, reg int, pend *[]pendItem)
 	}
 	needFree := false
 	if tableReg < 0 {
-		if reg < fs.nActVar {
+		if reg < fs.regTop() {
 			// reg is a live local: use a fresh temp so neither the table
 			// sub-expression nor a non-constant key clobbers the local before
 			// it is read (e.g. x = a[x][x]).

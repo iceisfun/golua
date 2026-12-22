@@ -198,6 +198,11 @@ type localVar struct {
 	// at use-sites with their constant value (matches Lua 5.5 semantics).
 	inlined   bool
 	inlineVal Value
+	// regLevel is the first register past this local and every active one
+	// before it, and regCount how many of them occupy a register. Both are
+	// set by addLocal.
+	regLevel int
+	regCount int
 }
 
 // scopeInfo records the state at scope entry for restoration on scope exit.
@@ -298,7 +303,7 @@ type funcState struct {
 	parent  *funcState
 	freeReg int
 	maxReg  int // high-water mark for register allocation
-	nActVar int // number of active local variables
+	nActVar int // number of active local variables, including inlined ones (not a register level: see regTop)
 
 	// closeLine is the line of the last token consumed for this funcState's
 	// body — i.e. the 'end' keyword for inner functions, or the line of the
@@ -568,48 +573,56 @@ func (o locVarOrder) Swap(i, j int) {
 	o.regs[i], o.regs[j] = o.regs[j], o.regs[i]
 }
 
-// regTop returns the first register past all active local variables.
-// When locals occupy contiguous registers from R(0), this equals nActVar.
-// When condition temporaries create gaps (e.g., while/for loop conditions
-// allocate a temp register before body locals are declared), this may be
-// higher than nActVar.
-//
-// This is a correctness guard: temporary registers used for expression
-// evaluation must not reuse registers assigned to user-visible locals.
-// Using regTop() instead of nActVar to reset freeReg prevents a class
-// of compiler bugs where condition temporaries push local variables to
-// higher registers than nActVar accounts for.
-//
+// addLocal appends lv to the active locals. It is the only place a local is
+// added, so that the register level and register count recorded in each entry
+// always describe the list up to and including it.
+func (fs *funcState) addLocal(lv localVar) {
+	if n := len(fs.locals); n > 0 {
+		prev := &fs.locals[n-1]
+		lv.regLevel, lv.regCount = prev.regLevel, prev.regCount
+	}
+	if !lv.inlined {
+		lv.regCount++
+		if top := lv.reg + 1; top > lv.regLevel {
+			lv.regLevel = top
+		}
+	}
+	fs.locals = append(fs.locals, lv)
+	fs.nActVar++
+}
+
 // regBaseForLocals returns the first register past the first n active locals.
 // This is the correct register operand for OP_CLOSE when closing down to
 // n active locals, accounting for register gaps caused by temporaries.
 func (fs *funcState) regBaseForLocals(n int) int {
-	if n == 0 {
+	if n > len(fs.locals) {
+		n = len(fs.locals)
+	}
+	if n <= 0 {
 		return 0
 	}
-	start := len(fs.locals) - fs.nActVar
-	end := start + n
-	if end > len(fs.locals) {
-		end = len(fs.locals)
-	}
-	top := 0
-	for i := start; i < end; i++ {
-		if r := fs.locals[i].reg + 1; r > top {
-			top = r
-		}
-	}
-	return top
+	return fs.locals[n-1].regLevel
 }
 
+// regTop returns the first register past all active local variables, like
+// reference luaY_nvarstack. A register below it belongs to (or sits under) a
+// live local and must not be reused as scratch space.
+//
+// Always compare registers with regTop, never with nActVar: nActVar counts
+// variables, including inlined <const> locals that have no register, and
+// locals can also sit above condition temporaries, so it can be off in either
+// direction.
 func (fs *funcState) regTop() int {
-	top := 0
-	start := len(fs.locals) - fs.nActVar
-	for i := start; i < len(fs.locals); i++ {
-		if r := fs.locals[i].reg + 1; r > top {
-			top = r
-		}
+	return fs.regBaseForLocals(len(fs.locals))
+}
+
+// numRegLocals returns the number of active locals that occupy a register,
+// leaving out inlined <const> locals.
+func (fs *funcState) numRegLocals() int {
+	if n := len(fs.locals); n > 0 {
+		return fs.locals[n-1].regCount
 	}
-	return top
+	return 0
 }
 
 // reserveReg allocates the next free register and returns its index.
@@ -853,8 +866,10 @@ func (fs *funcState) limitError(what string, limit, line int, near string) {
 
 // checkVarLimitAt checks that adding count new locals won't exceed the limit,
 // with explicit source line and near-token context for Lua 5.4-style messages.
+// Like reference adjustlocalvars it counts only locals that occupy a register:
+// inlined <const> locals are free.
 func (fs *funcState) checkVarLimitAt(count int, line int, near string) {
-	if fs.nActVar+count > fs.c.limits.MaxVars {
+	if fs.numRegLocals()+count > fs.c.limits.MaxVars {
 		fs.limitError("local variables", fs.c.limits.MaxVars, line, near)
 	}
 }

@@ -515,9 +515,9 @@ func (c *compiler) compileLocalStmtWithNext(s *ast.LocalStmt, nextLine int, next
 	// statement (names + attribs + '=' explist) has been parsed. The reported
 	// "near '<token>'" is therefore always the token that follows the whole
 	// statement (the parser lookahead) — never the '=' or '<' inside it — and
-	// the limit is checked against the register level, i.e. the number of
-	// register-occupying locals (a trailing inlined `<const>` compile-time
-	// constant consumes no register, matching adjustlocalvars(nvars-1)).
+	// the limit applies to the number of register-occupying locals (a trailing
+	// inlined `<const>` compile-time constant consumes no register, matching
+	// adjustlocalvars(nvars-1)).
 	nearToken := nextNear
 	errLine := nextLine
 	if nearToken == "" {
@@ -537,9 +537,7 @@ func (c *compiler) compileLocalStmtWithNext(s *ast.LocalStmt, nextLine int, next
 	// match the reference compiler.
 	fs.checkRegLimitAt(errLine, nearToken)
 
-	// base is the current register level; adding nRegVars register-occupying
-	// locals must not push the level past MaxVars.
-	fs.checkVarLimitAt(base+nRegVars-fs.nActVar, errLine, nearToken)
+	fs.checkVarLimitAt(nRegVars, errLine, nearToken)
 	baseIdx := len(fs.locals)
 	for i, name := range s.Names {
 		attrib := ""
@@ -551,7 +549,7 @@ func (c *compiler) compileLocalStmtWithNext(s *ast.LocalStmt, nextLine int, next
 		if isInlined {
 			reg = -1
 		}
-		fs.locals = append(fs.locals, localVar{
+		fs.addLocal(localVar{
 			name:      name.Name,
 			reg:       reg,
 			startPC:   -1,
@@ -559,7 +557,6 @@ func (c *compiler) compileLocalStmtWithNext(s *ast.LocalStmt, nextLine int, next
 			inlined:   isInlined,
 			inlineVal: inlineValIf(isInlined, inlineVal),
 		})
-		fs.nActVar++
 	}
 
 	// Activate all locals at the current PC
@@ -1602,12 +1599,11 @@ func (c *compiler) compileLocalFuncStmt(s *ast.LocalFuncStmt) {
 	fs.checkVarLimitAt(1, line, "(")
 	localIdx := len(fs.locals)
 	reg := fs.freeReg
-	fs.locals = append(fs.locals, localVar{
+	fs.addLocal(localVar{
 		name:    s.Name.Name,
 		reg:     reg,
 		startPC: fs.pc(),
 	})
-	fs.nActVar++
 	fs.freeReg++
 	if fs.freeReg > fs.maxReg {
 		fs.maxReg = fs.freeReg
@@ -1854,12 +1850,11 @@ func (c *compiler) compileFunc(fe *ast.FuncExpr, line int) int {
 	// match Lua 5.4 which checks after consuming the closing parenthesis.
 	for _, param := range fe.Params {
 		reg := fs.freeReg
-		fs.locals = append(fs.locals, localVar{
+		fs.addLocal(localVar{
 			name:    param.Name,
 			reg:     reg,
 			startPC: 0,
 		})
-		fs.nActVar++
 		fs.freeReg++
 		if fs.freeReg > fs.maxReg {
 			fs.maxReg = fs.freeReg
@@ -1900,13 +1895,12 @@ func (c *compiler) compileFunc(fe *ast.FuncExpr, line int) int {
 			fs.proto.HasNamedVarArg = true
 			fs.proto.VarArgReg = reg
 		}
-		fs.locals = append(fs.locals, localVar{
+		fs.addLocal(localVar{
 			name:    name,
 			reg:     reg,
 			startPC: len(fs.proto.Code),
 			attrib:  attrib,
 		})
-		fs.nActVar++
 		fs.freeReg++
 		if fs.freeReg > fs.maxReg {
 			fs.maxReg = fs.freeReg
