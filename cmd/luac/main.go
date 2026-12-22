@@ -11,6 +11,8 @@
 //	-e string    compile the given string instead of files
 //	-tokens      also dump the token stream
 //	-ast         also dump the AST before bytecode
+//
+// The disassembly of each function includes its constants, locals and upvalues.
 package main
 
 import (
