@@ -39,6 +39,13 @@ go install golang.org/x/perf/cmd/benchstat@latest
 | Sort | sort.lua | table indexing, function calls, comparator |
 | BinaryTrees | binarytrees.lua | recursion, allocation, GC |
 | NBody | nbody.lua | floating-point math, table reads, register pressure |
+| Arith | arith.lua | integer and float arithmetic with constants, comparisons, while loops |
+| Conditions | conditions.lua | conditions built from and/or |
+| Queens | queens.lua | recursion, integer comparisons, table reads and writes |
+| Fib | fib.lua | recursive Lua calls |
+| OOP | oop.lua | method calls through `__index` inheritance |
+| Closures | closures.lua | calls that read and write captured variables |
+| NativeCalls | native_calls.lua | short library calls, generic for over ipairs/pairs |
 | TableChurn | table_churn.lua | table alloc/insert, GC |
 | CoroutinePingPong | coroutine_pingpong.lua | coroutine create/resume/yield |
 | StringConcat | string_concat.lua | string alloc, concat operator, GC |
@@ -50,6 +57,11 @@ go install golang.org/x/perf/cmd/benchstat@latest
 | TableLib | table_lib.lua | table.insert/remove/unpack, sort with a comparator |
 | MathLib | math_lib.lua | math library calls (native call overhead) |
 
+The `Embed*` benchmarks (`bench/bench_embed_test.go`) measure what a Go service
+pays per VM and per request around the Lua code: creating VMs, compiling, running
+a module, calls into Lua with and without a deadline, table marshaling, and
+coroutines.
+
 ## Metrics
 
 Each benchmark reports three metrics via `go test -benchmem`:
@@ -60,23 +72,26 @@ Each benchmark reports three metrics via `go test -benchmem`:
 
 ## Methodology
 
-- Each benchmark compiles the Lua script once, then runs it N times on a fresh VM.
+- Each script benchmark compiles the Lua script once, then runs it N times on a fresh VM.
 - The stdlib is loaded for every iteration to reflect realistic usage.
 - `b.ResetTimer()` excludes compilation from timing.
 - Scripts use fixed seeds or deterministic inputs for reproducibility.
 
-## Reading sec/op: NBody and BinaryTrees are bimodal on code placement
+## Reading sec/op: NBody and BinaryTrees can depend on code placement
 
-Some benchmarks in this suite report a sec/op that depends on *where* code lands
-in the binary, not only on what the code does. NBody has two stable modes about
-10% apart (roughly 47.9 ms/op and 43.8 ms/op); BinaryTrees moves a few percent.
-A change that touches an early file in `vm/` can shift the interpreter's hot
-functions between modes without altering a single executed instruction.
+Some benchmarks in this suite can report a sec/op that depends on *where* code
+lands in the binary, not only on what the code does. With earlier versions of the
+interpreter loop, NBody had two stable modes about 10% apart, and a change to an
+early file in `vm/` could shift the hot functions between them without altering a
+single executed instruction. The current loop shows less of it: a sweep of seven
+layouts (linux/amd64, Go 1.27) moved the best time of NBody by about 3% and of
+BinaryTrees by about 5%, which is no more than its run-to-run noise. Compiler
+upgrades and further changes to the loop can bring the effect back.
 
 Pinning (`taskset` + a fixed `GOMAXPROCS`) removes thermal noise but does *not*
 remove this. `benchstat` will happily report `p=0.000` on the artifact.
 
-Before crediting a change with a sec/op win on these two:
+Before crediting a change with a small sec/op win on these two:
 
 1. Check whether the machine code even changed:
    `go tool nm -size ./bench.test | grep -E 'vm\.\(\*VM\)\.(execute|call|doCall|arith)$'`
@@ -124,12 +139,13 @@ What to trust instead:
 
 ## Benchmark Helpers
 
-The `bench` table is available in benchmark Lua scripts (injected by the Go harness):
+A Go benchmark can give its script a `bench` table by calling
+`registerBenchHelpers` on the VM. No script in the suite uses it at present:
 
 - `bench.gc()` - force a Go GC cycle
 - `bench.consume(value)` - prevent dead-code elimination
 
-These are not part of the standard library and only exist in the benchmark harness.
+It is not part of the standard library and only exists in the benchmark harness.
 
 ## Tips
 

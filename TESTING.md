@@ -4,17 +4,16 @@
 
 ### 1. Integration Tests (`tests/test_*.lua`)
 
-Full Lua programs that use `assert()` to validate behavior. Run with the full stdlib. Files prefixed `broken_` are skipped as known failures.
+Full Lua programs that use `assert()` to validate behavior. Run with the full stdlib. Files prefixed `broken_` are skipped as known failures. Files prefixed `test_heavy_` need a lot of memory and CPU and run only with the `-full` flag.
 
 ```bash
 go test ./tests -run TestLuaFiles -v
+go test ./tests -run TestLuaFiles -v -full   # include the heavy tests
 ```
 
 ### 2. Broken Tests (`tests/broken_*.lua`, `tests/broken/`)
 
-Known failures or missing features. Automatically skipped. Tracked as issues.
-
-Out of scope items that may or may not be applicable to future work.
+Known failures or missing features. Automatically skipped. There are none at present, and neither the files nor the directory exist.
 
 ### 3. Stdlib Tests (`tests/stdlib/*.lua`)
 
@@ -51,6 +50,8 @@ Directive syntax:
 - `-->` or `--> =text` — exact match
 - `--> ~pattern` — regex match
 
+Directives are matched against the output lines in order, and every output line needs one.
+
 The doctest harness provides:
 - **Timeout**: 10s default, context-based cancellation
 - **VM Limits**: MaxCallDepth=200, MaxStackSlots=10000, MaxInstructions=10M, MaxMetaDepth=200
@@ -73,9 +74,18 @@ go test ./vm -v
 
 Go-level integration tests that exercise specific edge cases.
 
-### 8. Proposed Tests (`proposed_tests/*.lua`)
+### 8. Root Tests (`*_test.go` in the repository root)
 
-Staging area for new tests before promotion to `tests/doctest/`. Run with the doctest harness.
+Go-level tests of the public API and of providers, coroutines, error lines and concurrency, using the full stdlib. Other packages have their own `*_test.go` files.
+
+```bash
+go test . -v
+go test -race .
+```
+
+### 9. Proposed Tests (`proposed_tests/*.lua`)
+
+Staging area for new tests before promotion to `tests/doctest/`. The directory is ignored by git and does not exist in a fresh checkout; the test is then skipped. Run with the doctest harness.
 
 ```bash
 go test ./tests -run TestProposed -v
@@ -109,20 +119,23 @@ go run ./cmd/lua --test script.lua
 ```
 
 `--test` enables:
+- `DefaultOsProvider`
 - `DefaultDebugProvider` (full debug library)
 - `JailedIoProvider` rooted at the script's directory
 - `DirCodeProvider` rooted at the working directory (enables `require` and `dofile`)
 
-Without `--test`, the CLI uses its normal interactive environment instead:
+Without `--test`, the CLI uses its normal environment instead:
+- `DefaultOsProvider`
 - `FullIoProvider` rooted at the script's directory
 - `DefaultExecProvider`
+- `DefaultProcessProvider` (`io.popen` and `exec`)
 - `DefaultExitHandler`
 - `DefaultDebugProvider`
 - `DirCodeProvider` rooted at the working directory
 
 ## Conformance Status
 
-All imported Lua 5.4 conformance tests pass. The `new/` directory was previously used as a staging area for conformance tests under development — it is now empty, as all tests have been resolved and promoted to `tests/stdlib/`.
+All imported Lua 5.4 conformance tests pass. They live in `tests/` and `tests/stdlib/`. The intentional divergences from reference Lua are listed under Limitations in the [README](README.md#limitations) and in [`wontfix/`](wontfix/).
 
 ## Adding New Tests
 

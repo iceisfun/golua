@@ -7,7 +7,7 @@ PRs are welcome. This document outlines the contribution workflow and guidelines
 1. **Write a failing test** that reproduces the bug or demonstrates the new behavior
 2. **Verify the test fails** before implementing the fix
 3. **Implement the fix or feature**
-4. **Verify against reference Lua 5.4.8** if applicable (`lua5.4` binary)
+4. **Verify against reference Lua 5.4.8** if applicable (distribution `lua5.4` packages are often an older 5.4 release; check `lua5.4 -v`)
 5. **Run `go test ./... -count=1`** to confirm all tests pass
 6. **Submit the PR** with a clear description of what changed and why
 
@@ -36,14 +36,14 @@ See [TESTING.md](TESTING.md) for full details on the test infrastructure.
 
 ## Commit Messages
 
-Use the format: `type(scope): short description`
+Start with the package or area that changes, then a short description. Separate several areas with commas.
 
 Examples:
 ```
-fix(vm): correct floor division for negative operands
-feat(stdlib): add string.pack and string.unpack
-test(stdlib): add regression test for table.sort with __lt
-docs(README): update feature list
+vm: keep existing keys in place when they are assigned to
+stdlib: reject cyclic and over-deep table bodies in the http module
+vm, stdlib: report flush errors from file close, seek and setvbuf
+docs: correct the list of CLI providers
 ```
 
 ## Areas Accepting Contributions
@@ -59,7 +59,6 @@ docs(README): update feature list
 
 The following are intentionally excluded:
 - C shared object loading (`.so`/`.dll`)
-- Binary chunk loading (`load(string.dump(f))` round-trip)
 - Matching C Lua's garbage collector behavior (Go GC is used)
 - Features from Lua versions other than 5.4 (unless also in 5.4)
 
