@@ -176,6 +176,9 @@ type VM struct {
 	// Since the VM processes one instruction at a time (no concurrency),
 	// this buffer can be reused across returns without allocation.
 	retBuf [8]Value
+
+	// Argument buffer reused by native calls with many arguments.
+	spareArgs []Value
 }
 
 // vmState holds the pieces of interpreter state that reference Lua keeps in
@@ -1254,6 +1257,7 @@ func (vm *VM) ReleaseDeadStack() {
 	for i := range vm.retBuf {
 		vm.retBuf[i] = Nil
 	}
+	vm.spareArgs = nil
 	vm.top = 0
 }
 
