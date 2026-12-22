@@ -6,7 +6,13 @@ import (
 	"math"
 )
 
-// Undump deserializes a Lua 5.4 binary chunk into a Proto.
+// strippedSource is the source name of a function whose chunk has none because
+// it was stripped, as reference Lua's debug.getinfo reports it.
+const strippedSource = "=?"
+
+// Undump deserializes a Lua 5.4 binary chunk into a Proto. It accepts chunks
+// from PUC-Rio Lua 5.4 and GoLua's string.dump, including those that GoLua up
+// to v1.1.1 wrote with its own instruction encoding.
 // The data must start with the Lua binary signature ("\x1bLua").
 // Returns the top-level Proto and the number of upvalues declared in the header.
 func Undump(data []byte, source string) (proto *Proto, nUpvals int, retErr error) {
@@ -29,8 +35,17 @@ func Undump(data []byte, source string) (proto *Proto, nUpvals int, retErr error
 		return nil, 0, err
 	}
 	nUp := int(u.readByte())
-	p, err := u.loadFunction("")
+	p, err := u.loadFunction("", true)
 	if err != nil {
+		return nil, 0, err
+	}
+	if u.evidence.golua && u.evidence.lua54 {
+		return nil, 0, u.error("mixed instruction encodings")
+	}
+	if u.evidence.golua {
+		return p, nUp, nil
+	}
+	if p, err = u.translate(p); err != nil {
 		return nil, 0, err
 	}
 	return p, nUp, nil
@@ -40,6 +55,34 @@ type undumper struct {
 	data   []byte
 	pos    int
 	source string
+
+	evidence chunkEvidence // where the chunk came from
+}
+
+// translate converts the instructions of p and its nested functions to
+// GoLua's encoding.
+func (u *undumper) translate(p *Proto) (*Proto, error) {
+	p, err := fromLua54(p)
+	if err != nil {
+		return nil, u.error(err.Error())
+	}
+	for i, sub := range p.Protos {
+		if p.Protos[i], err = u.translate(sub); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
+}
+
+// nameStripped gives p and its nested functions the source name of a stripped
+// function if they have none.
+func (p *Proto) nameStripped() {
+	if p.Source == "" {
+		p.Source = strippedSource
+	}
+	for _, sub := range p.Protos {
+		sub.nameStripped()
+	}
 }
 
 func (u *undumper) error(msg string) error {
@@ -60,7 +103,7 @@ func (u *undumper) readByte() byte {
 }
 
 func (u *undumper) readBytes(n int) []byte {
-	if u.pos+n > len(u.data) {
+	if n < 0 || n > len(u.data)-u.pos {
 		panic(u.error("truncated chunk"))
 	}
 	b := u.data[u.pos : u.pos+n]
@@ -119,18 +162,18 @@ func (u *undumper) readNumber() float64 {
 	return math.Float64frombits(binary.LittleEndian.Uint64(raw))
 }
 
-func (u *undumper) readStringN() string {
+// readStringN reads a string that may be absent.
+func (u *undumper) readStringN() (s string, present bool) {
 	size := u.readSize()
 	if size == 0 {
-		return ""
+		return "", false
 	}
-	size-- // stored as len+1
-	s := u.readBytes(size)
-	return string(s)
+	return string(u.readBytes(size - 1)), true // stored as len+1
 }
 
+// readString reads a string, with an absent one as empty.
 func (u *undumper) readString() string {
-	s := u.readStringN()
+	s, _ := u.readStringN()
 	return s
 }
 
@@ -181,16 +224,15 @@ func (u *undumper) checkHeader() error {
 	return nil
 }
 
-func (u *undumper) loadFunction(parentSource string) (*Proto, error) {
+func (u *undumper) loadFunction(parentSource string, topLevel bool) (*Proto, error) {
 	p := &Proto{}
 
 	// Source
-	src := u.readStringN()
-	if src == "" {
-		p.Source = parentSource
-	} else {
-		p.Source = src
+	src, hasSource := u.readStringN()
+	if !hasSource {
+		src = parentSource
 	}
+	p.Source = src
 
 	// Line info
 	p.LineDef = u.readInt()
@@ -207,22 +249,10 @@ func (u *undumper) loadFunction(parentSource string) (*Proto, error) {
 	for i := 0; i < nCode; i++ {
 		p.Code[i] = u.readInstruction()
 	}
-	// Lua 5.4 encodes MMBIN tags with its own TM_* ordinals (fast-access TMs
-	// first, so TM_ADD=6). GoLua's own ordinals start at TM_ADD=0. Translate
-	// the C field of MMBIN/MMBINI/MMBINK instructions from the reference
-	// encoding to GoLua's, so later decoding (and traceback "metamethod 'X'"
-	// labels) is unambiguous.
-	for i, inst := range p.Code {
-		op := inst.OpCode()
-		if op != OP_MMBIN && op != OP_MMBINI && op != OP_MMBINK {
-			continue
-		}
-		tag, ok := MetamethodTagFromLua54(inst.C())
-		if !ok {
-			continue
-		}
-		p.Code[i] = ABC(op, inst.A(), inst.B(), int(tag), inst.K())
+	if err := u.evidence.scan(p.Code); err != nil {
+		return nil, u.error(err.Error())
 	}
+	normalizeTags(p.Code)
 
 	// Constants
 	nK := u.readCount()
@@ -241,6 +271,8 @@ func (u *undumper) loadFunction(parentSource string) (*Proto, error) {
 		case 0x13: // LUA_VNUMFLT
 			p.Constants[i] = FloatValue(u.readNumber())
 		case 0x04, 0x14: // LUA_VSHRSTR, LUA_VLNGSTR
+			// Reference rejects an absent string here, but it is how GoLua
+			// used to write an empty one.
 			p.Constants[i] = StringValue(u.readString())
 		default:
 			return nil, u.error(fmt.Sprintf("bad constant type %d", t))
@@ -260,7 +292,7 @@ func (u *undumper) loadFunction(parentSource string) (*Proto, error) {
 	nProtos := u.readCount()
 	p.Protos = make([]*Proto, nProtos)
 	for i := 0; i < nProtos; i++ {
-		sub, err := u.loadFunction(p.Source)
+		sub, err := u.loadFunction(p.Source, false)
 		if err != nil {
 			return nil, err
 		}
@@ -271,6 +303,12 @@ func (u *undumper) loadFunction(parentSource string) (*Proto, error) {
 	// Line info (one per instruction): signed byte deltas; an ABSLINEINFO
 	// (-0x80) entry takes its absolute line from the abslineinfo table.
 	nLineInfo := u.readCount()
+	if topLevel && !hasSource && nLineInfo == 0 {
+		// The chunk was stripped. (With line information, it is one from an
+		// earlier GoLua whose source name is empty.) The nested functions have
+		// taken their name from here as well, unless they have their own.
+		p.nameStripped()
+	}
 	var deltas []int8
 	if nLineInfo > 0 {
 		deltas = make([]int8, nLineInfo)
@@ -293,7 +331,10 @@ func (u *undumper) loadFunction(parentSource string) (*Proto, error) {
 		prev := p.LineDef
 		absIdx := 0
 		for i := 0; i < nLineInfo; i++ {
-			if deltas[i] == -0x80 {
+			if deltas[i] == -0x80 && nAbsLineInfo == 0 {
+				// GoLua used to write every delta in a byte, big ones wrapped.
+				prev -= 0x80
+			} else if deltas[i] == -0x80 {
 				for absIdx < nAbsLineInfo && absPCs[absIdx] < i {
 					absIdx++
 				}
@@ -316,7 +357,7 @@ func (u *undumper) loadFunction(parentSource string) (*Proto, error) {
 	if nLocVars > 0 {
 		p.Locals = make([]LocalVar, nLocVars)
 		for i := 0; i < nLocVars; i++ {
-			p.Locals[i].Name = u.readStringN()
+			p.Locals[i].Name = u.readString()
 			p.Locals[i].StartPC = u.readInt()
 			p.Locals[i].EndPC = u.readInt()
 		}
@@ -326,7 +367,7 @@ func (u *undumper) loadFunction(parentSource string) (*Proto, error) {
 	nUpvalNames := u.readInt()
 	if nUpvalNames != 0 {
 		for i := 0; i < len(p.Upvalues); i++ {
-			p.Upvalues[i].Name = u.readStringN()
+			p.Upvalues[i].Name = u.readString()
 		}
 	}
 

@@ -27,13 +27,19 @@ func stringDump(v *vm.VM) int {
 	if v.ArgCount() >= 2 && v.Get(2).ToBool() {
 		strip = true
 	}
-	data := dumpProto(cl.Proto, strip)
+	data, err := dumpProto(cl.Proto, strip)
+	if err != nil {
+		panic(fmt.Sprintf("unable to dump given function (%s)", err))
+	}
 	v.Set(0, vm.NewString(string(data)))
 	return 1
 }
 
+// strippedSource is the source name of a function loaded from a stripped chunk.
+const strippedSource = "=?"
+
 // dumpProto serializes a Proto to Lua 5.4 binary chunk format.
-func dumpProto(p *compiler.Proto, strip bool) []byte {
+func dumpProto(p *compiler.Proto, strip bool) ([]byte, error) {
 	var buf bytes.Buffer
 	d := &dumper{w: &buf, strip: strip}
 
@@ -52,15 +58,16 @@ func dumpProto(p *compiler.Proto, strip bool) []byte {
 	buf.WriteByte(byte(len(p.Upvalues)))
 
 	// Function
-	d.dumpFunction(p)
+	if err := d.dumpFunction(p, nil); err != nil {
+		return nil, err
+	}
 
-	return buf.Bytes()
+	return buf.Bytes(), nil
 }
 
 type dumper struct {
-	w            *bytes.Buffer
-	strip        bool
-	parentSource string // source of the enclosing function (for dedup)
+	w     *bytes.Buffer
+	strip bool
 }
 
 func (d *dumper) writeByte(b byte) {
@@ -108,22 +115,37 @@ func (d *dumper) writeVarInt(x uint64) {
 	}
 }
 
+// writeNoString writes an absent string.
+func (d *dumper) writeNoString() {
+	d.writeSize(0)
+}
+
 func (d *dumper) writeString(s string) {
-	if s == "" {
-		d.writeSize(0)
-		return
-	}
 	d.writeSize(len(s) + 1)
 	d.w.WriteString(s)
 }
 
-func (d *dumper) dumpFunction(p *compiler.Proto) {
-	// Source name: Lua 5.4 writes an empty string for child functions
-	// that share the same source as the parent, to avoid bloat.
-	if d.strip {
-		d.writeString("=?")
-	} else if p.Source == d.parentSource {
-		d.writeString("")
+// writeOptString writes a name of a variable, which is absent if empty.
+func (d *dumper) writeOptString(s string) {
+	if s == "" {
+		d.writeNoString()
+	} else {
+		d.writeString(s)
+	}
+}
+
+// dumpFunction writes p, which is nested in parent unless that is nil.
+func (d *dumper) dumpFunction(p, parent *compiler.Proto) error {
+	p, err := compiler.ToLua54(p)
+	if err != nil {
+		return err
+	}
+
+	// Source name: absent if the function has been or is being stripped, or if
+	// it is the same as the parent's.
+	stripped := d.strip || len(p.Lines) == 0 && p.Source == strippedSource
+	if stripped || parent != nil && p.Source == parent.Source {
+		d.writeNoString()
 	} else {
 		d.writeString(p.Source)
 	}
@@ -164,7 +186,7 @@ func (d *dumper) dumpFunction(p *compiler.Proto) {
 			d.writeByte(0x13) // LUA_VNUMFLT
 			d.writeFloat(k.FVal)
 		case compiler.ValString:
-			if len(k.SVal) < 40 {
+			if len(k.SVal) <= 40 {
 				d.writeByte(0x04) // LUA_VSHRSTR
 			} else {
 				d.writeByte(0x14) // LUA_VLNGSTR
@@ -187,12 +209,11 @@ func (d *dumper) dumpFunction(p *compiler.Proto) {
 
 	// Nested protos
 	d.writeSize(len(p.Protos))
-	savedParent := d.parentSource
-	d.parentSource = p.Source
 	for _, sub := range p.Protos {
-		d.dumpFunction(sub)
+		if err := d.dumpFunction(sub, p); err != nil {
+			return err
+		}
 	}
-	d.parentSource = savedParent
 
 	// Debug info
 	if d.strip {
@@ -212,6 +233,9 @@ func (d *dumper) dumpFunction(p *compiler.Proto) {
 			prev := p.LineDef
 			iwthabs := 0
 			for pc, line := range p.Lines {
+				// A chunk from an earlier GoLua can make lines negative, for it
+				// did not write large differences between them correctly.
+				line = max(line, 0)
 				delta := line - prev
 				iwthabs++
 				if delta <= -0x80 || delta >= 0x80 || iwthabs > 128 {
@@ -232,14 +256,15 @@ func (d *dumper) dumpFunction(p *compiler.Proto) {
 		// Local variables
 		d.writeSize(len(p.Locals))
 		for _, loc := range p.Locals {
-			d.writeString(loc.Name)
+			d.writeOptString(loc.Name)
 			d.writeSize(loc.StartPC)
 			d.writeSize(loc.EndPC)
 		}
 		// Upvalue names
 		d.writeSize(len(p.Upvalues))
 		for _, uv := range p.Upvalues {
-			d.writeString(uv.Name)
+			d.writeOptString(uv.Name)
 		}
 	}
+	return nil
 }

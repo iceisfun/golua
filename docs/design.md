@@ -65,6 +65,8 @@ This allows Go code embedding GoLua to propagate cancellation and deadlines thro
 
 **Implementation:** `compiler/undump.go` implements a full Lua 5.4 binary chunk deserializer. Header fields (version, format, sizes, endianness) are validated before loading.
 
+The compiler and VM use an instruction encoding that differs from PUC-Rio Lua's in a few places. `compiler/chunk_code.go` translates between the two when a chunk is written or read, so chunks are interchangeable with PUC-Rio Lua. GoLua releases up to v1.1.1 wrote their own encoding under the same header. The loader tells the two apart by the instructions themselves: every one that is encoded differently is also recognizably from one compiler or the other. A chunk with instructions from both is rejected, and one with neither means the same in both encodings.
+
 ## UTF-8 Extended Range
 
 **Behavior:** The `utf8` library supports both strict and lax modes, matching Lua 5.4:
