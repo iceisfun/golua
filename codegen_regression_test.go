@@ -287,3 +287,57 @@ local r = t`)
 		t.Fatalf("field chain: got %q want %q", got, "500")
 	}
 }
+
+// Whether a captured variable is const depends on the nearest enclosing
+// function that binds the name. A const of the same name further out is a
+// different variable and must not reject the assignment. Loop control
+// variables are const, so a parameter named like one is enough to hit this.
+func TestAssignToCapturedLocalShadowingConst(t *testing.T) {
+	for _, tc := range []struct{ name, src, want string }{
+		{"assignment", `
+local n <const> = 1
+local function f() local n = 2 return (function() n = 3 return n end)() end
+print(f())`, "3"},
+		{"loop variable", `
+local fs = {}
+for i = 1, 2 do
+  local function counter(i) return function() i = i + 1 return i end end
+  fs[i] = counter(i * 10)
+end
+print(fs[1](), fs[2]())`, "11\t21"},
+		{"function statement", `
+local x <const> = {}
+local function f(x) return function() function x() return "fn" end return x() end end
+print(f(1)())`, "fn"},
+		{"multiple assignment", `
+local x <const> = {}
+local function f(x) return function() return (function() local y; x, y = 5, 6 return x end)() end end
+print(f(1)())`, "5"},
+	} {
+		if got := runLuaCapture(t, tc.src); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// A const that is the nearest binding is still read-only, from any depth.
+	for _, src := range []string{
+		"local x <const> = {} return function() return function() x = 1 end end",
+		"local x = {} local function f(x) local x <const> = {} return function() x = 1 end end",
+		"local x = {} for x = 1, 2 do local function f() x = 1 end end",
+	} {
+		if err := compileSource(t, src); err == nil || !strings.Contains(err.Error(), "attempt to assign to const variable 'x'") {
+			t.Errorf("%s: got error %v", src, err)
+		}
+	}
+}
+
+// compileSource parses and compiles src and returns the compile error.
+func compileSource(t *testing.T, src string) error {
+	t.Helper()
+	block, err := parser.Parse("test", src)
+	if err != nil {
+		t.Fatalf("parse error: %v", err)
+	}
+	_, err = compiler.Compile("test", block)
+	return err
+}
