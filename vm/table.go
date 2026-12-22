@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/bits"
 	"strings"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -39,7 +40,9 @@ import (
 //	    return that key as its own successor, so pairs() never terminates.
 //	(2) t.deadKeys is exactly the number of entries in t.keys with no live
 //	    storage entry. It guards the tombstone-revival scans, so an undercount
-//	    lets a re-inserted key be appended a second time, breaking (1).
+//	    lets a re-inserted key be appended a second time, breaking (1). The
+//	    slots of keys that moved to the array part are not among them; those
+//	    are listed in the movedSlots until they are dropped.
 //	(3) an entry for an integer key in 1..len(t.array) is never live: a key
 //	    lives in the array part or in the hash part, not in both. next()
 //	    therefore goes from the array part to the start of the hash part
@@ -84,8 +87,10 @@ type Table struct {
 	iterBound int              // upper bound on keys slice for next() iteration (0 = no limit)
 	iterIdx   int32            // t.keys index of the entry next() returned last (probe hint)
 	noPromote int32            // intHash size at which array promotion was last declined
-	lowTomb   int32            // no tombstone in t.keys has a positive integer key below this; 0 = none has one
+	lowTomb   int32            // no dead slot in t.keys has a positive integer key below this; 0 = none has one
 	isThread  bool             // true if this table represents a coroutine thread
+	keyShifts uint32           // counts the times that entries of t.keys changed their slots (see ForEach)
+	walkers   int32            // ForEach calls that are reading t.keys; accessed atomically
 	keysGrown bool             // t.keys has outgrown its first allocation, so its capacity is no hint (see mapHint)
 	metatable LuaTable         // per-table metatable for operator/event overrides
 	extra     *tableExtra      // lazily allocated; holds rarely-used thread/weak state
@@ -103,6 +108,7 @@ type tableExtra struct {
 	weakMode weakTableMode // controls whether table has weak keys, values, or both
 	weak     *weakStore    // non-nil when weakMode != 0; replaces normal storage
 	dead     *deadIndex    // tombstone index; nil until a big table needs one
+	moved    *movedSlots   // t.keys slots of keys that moved to the array part; nil = none
 }
 
 // deadIndex is the O(1) tombstone lookup for a table whose ordered keys slice
@@ -130,6 +136,27 @@ type deadIndex struct {
 	other map[any]struct{}    // tombstoned bool/float/pointer keys, in hashKey form
 	scan  int                 // t.keys indices below this hold no tombstone
 }
+
+// movedSlots lists the keys that moved from the hash part to the array part and
+// whose slots are still in t.keys.
+//
+// Cutting each slot out of a long key list as its key moves would make a table
+// filled back to front, or by swapped pairs, quadratic. So the slots stay behind
+// until dropMovedSlots removes them all in one pass. Meanwhile they are dead,
+// but not tombstones: no new key takes one, so that the insertion order is what
+// it would be had they been removed at once. All of the keys are indices of the
+// array part; when that shrinks, the slots go first (see dropIndexTombstones).
+type movedSlots struct {
+	keys map[int64]struct{}
+	iter int // how many of them there were when the traversal of iterBound started
+	lead int // t.keys indices below this hold only such slots
+	work int // t.keys entries that searches for a tombstone have gone through
+}
+
+// shortKeys is the t.keys length up to which the slot of a moved key is removed
+// right away. A variable only so that tests can force either way; never written
+// outside tests.
+var shortKeys = 32
 
 // deadIndexThreshold is the t.keys length below which tombstone handling stays
 // index-free: on a short keys slice the original linear scan is cheaper than
@@ -242,6 +269,24 @@ func (t *Table) markDeadOther(hk any) {
 	}
 }
 
+// movedSlots returns the slots in t.keys that moved keys left behind, or nil if
+// there are none.
+func (t *Table) movedSlots() *movedSlots {
+	if e := t.extra; e != nil {
+		return e.moved
+	}
+	return nil
+}
+
+// has reports whether the ordered-keys entry k is the slot of a moved key.
+func (m *movedSlots) has(k Value) bool {
+	if m == nil || k.typ != typeInt {
+		return false
+	}
+	_, ok := m.keys[k.ival()]
+	return ok
+}
+
 // buildDeadIndex scans t.keys once and records every tombstone it holds. The
 // scan stops as soon as all deadKeys tombstones have been found. Its cost is
 // amortized over the revivals and slot reuses of the current tombstone epoch,
@@ -250,15 +295,16 @@ func (t *Table) markDeadOther(hk any) {
 // pending is the key whose storage entry the caller has *already* inserted (the
 // ordered keys slice is updated after the storage): its slot would probe as
 // live, so it is recognized by its value instead. Callers must only call this
-// while deadKeys > 0.
+// while deadKeys > 0, on behalf of a new key.
 func (t *Table) buildDeadIndex(pending Value) *deadIndex {
 	d := &deadIndex{}
-	found := 0
-	for i := range t.keys {
+	m := t.movedSlots()
+	found, i := 0, 0
+	for ; i < len(t.keys); i++ {
 		k := t.keys[i]
 		if k.RawEqual(pending) {
 			d.add(k)
-		} else if _, alive := t.getKeyValue(k); !alive {
+		} else if _, alive := t.getKeyValue(k); !alive && !m.has(k) {
 			d.add(k)
 		} else {
 			continue
@@ -268,7 +314,19 @@ func (t *Table) buildDeadIndex(pending Value) *deadIndex {
 		}
 	}
 	t.ensureExtra().dead = d
+	t.chargeMovedSlots(i)
 	return d
+}
+
+// chargeMovedSlots accounts for a search through n entries of t.keys on behalf
+// of a new key. Slots of moved keys may have been in its way, so they are
+// dropped once such searches have cost as much as dropping them does.
+func (t *Table) chargeMovedSlots(n int) {
+	if m := t.movedSlots(); m != nil {
+		if m.work += n; m.work >= len(t.keys) {
+			t.dropMovedSlots()
+		}
+	}
 }
 
 // clearDeadTracking frees the tombstone index. Called when no tombstones
@@ -604,7 +662,7 @@ func (t *Table) EnsureHashSize(n int) {
 	t.keys = make([]Value, len(old), n)
 	copy(t.keys, old)
 	t.keysGrown = false // the capacity is a hint again, see mapHint
-	if c := cap(old); c <= skInline {
+	if c := cap(old); c <= skInline && !t.isWalked() {
 		clear(old[:c]) // see appendKey
 	}
 }
@@ -640,16 +698,17 @@ func (t *Table) absorbHashIndices(n int) {
 		if k >= 1 && k <= int64(n) && !v.IsNil() {
 			t.array[k-1] = v
 			delete(t.intHash, k)
-			t.removeLiveKey(Value{typ: typeInt, n: uint64(k)})
+			t.moveKeyOut(k)
 		}
 	}
 	for k, v := range t.hash {
 		if ik, ok := k.(int64); ok && ik >= 1 && ik <= int64(n) && !v.IsNil() {
 			t.array[ik-1] = v
 			delete(t.hash, k)
-			t.removeLiveKey(Value{typ: typeInt, n: uint64(ik)})
+			t.moveKeyOut(ik)
 		}
 	}
+	t.compactMovedSlots()
 }
 
 // mapHint returns the size hint for a hash map about to receive resident
@@ -812,10 +871,14 @@ func (t *Table) promoteIntKeysTo(size int) {
 	t.array = newArr
 
 	d := t.deadTracking()
-	w := 0
+	m := t.movedSlots()
+	keys := t.beginCompaction()
 	for _, kv := range t.keys {
 		if kv.typ == typeInt {
 			if k := kv.ival(); k >= 1 && k <= int64(size) {
+				if m.has(kv) {
+					continue // it moved earlier
+				}
 				if v, ok := t.intHash[k]; ok {
 					t.array[k-1] = v
 					delete(t.intHash, k)
@@ -835,17 +898,9 @@ func (t *Table) promoteIntKeysTo(size int) {
 				continue // the key now lives in the array part
 			}
 		}
-		t.keys[w] = kv
-		w++
+		keys = append(keys, kv)
 	}
-	// Zero the vacated tail: with a co-allocated inline backing those slots
-	// live as long as the Table and would pin their keys.
-	clear(t.keys[w:])
-	t.keys = t.keys[:w]
-	if d != nil {
-		// Slot indices shifted, so the "no tombstone below here" bound is void.
-		d.scan = 0
-	}
+	t.endCompaction(keys)
 	t.noPromote = 0
 	// Absorb whatever now sits directly above the enlarged array. Without
 	// this, a backward fill (t[20]..t[1]) that promotes at 16 would strand
@@ -1047,7 +1102,7 @@ func (t *Table) reuseOrAppendKey(k Value) {
 		if d == nil {
 			if len(t.keys) <= deadIndexThreshold {
 				for i, hk := range t.keys {
-					if _, alive := t.getKeyValue(hk); !alive {
+					if _, alive := t.getKeyValue(hk); !alive && !t.movedSlots().has(hk) {
 						t.keys[i] = k
 						t.deadKeys--
 						return
@@ -1064,8 +1119,10 @@ func (t *Table) reuseOrAppendKey(k Value) {
 			if d.has(t.keys[i]) {
 				d.remove(t.keys[i])
 				t.keys[i] = k
+				searched := i + 1 - d.scan
 				d.scan = i + 1
 				t.dropDeadKey()
+				t.chargeMovedSlots(searched)
 				return
 			}
 		}
@@ -1077,7 +1134,8 @@ func (t *Table) reuseOrAppendKey(k Value) {
 // if append had to grow it. A co-allocated inline backing (tableBlock1/2)
 // lives as long as the Table, so the entries left in it after a realloc would
 // keep pinning their keys; anything larger is ordinary garbage and the clear
-// is a no-op cost bounded by skInline.
+// is a no-op cost bounded by skInline. While a ForEach reads the old array, the
+// clear is left to it.
 func (t *Table) appendKey(k Value) {
 	old := t.keys
 	if n := len(old); n == cap(old) {
@@ -1102,36 +1160,106 @@ func (t *Table) appendKey(k Value) {
 		}
 	}
 	t.keys = append(t.keys, k)
-	if c := cap(old); c > 0 && c <= skInline && len(old) == c {
+	if c := cap(old); c > 0 && c <= skInline && len(old) == c && !t.isWalked() {
 		clear(old[:c])
 	}
 }
 
-// removeLiveKey drops a live key from the ordered keys slice. Used by
-// rehashToArray when a hash entry is promoted into the array part: the entry
-// exists in the hash storage at that moment, so its keys slot is not a
-// tombstone and deadKeys must stay put. Deliberately storage-independent —
-// an earlier version probed liveness with getKeyValue, which the caller had
-// already invalidated by deleting the map entry first, so every promotion
-// decremented deadKeys for a live key. That drove deadKeys negative, disabled
-// the tombstone-revival scans, and let a re-inserted key be appended to
-// t.keys a second time — a duplicate key makes nextHashAfter return a key as
-// its own successor and pairs() spins forever.
-func (t *Table) removeLiveKey(k Value) {
-	for i, existing := range t.keys {
-		if existing.RawEqual(k) {
-			n := len(t.keys)
-			copy(t.keys[i:], t.keys[i+1:])
-			t.keys[n-1] = Nil // drop the duplicated tail reference
-			t.keys = t.keys[:n-1]
-			// The splice shifts every slot after i down by one, so the
-			// tombstone index's "no dead slot below here" bound no longer
-			// holds; restart it.
-			if d := t.deadTracking(); d != nil {
-				d.scan = 0
+// isWalked reports whether a ForEach is reading t.keys, whose backing array must
+// then not be compacted nor cleared.
+func (t *Table) isWalked() bool {
+	return atomic.LoadInt32(&t.walkers) != 0
+}
+
+// moveKeyOut accounts for integer key k having moved from the hash part to the
+// array part, after its storage entry is gone: it removes the slot of k from the
+// ordered keys if that is cheap, or else adds it to the movedSlots. The caller
+// must finish with compactMovedSlots. The slot is not a tombstone, so deadKeys
+// stays put.
+func (t *Table) moveKeyOut(k int64) {
+	kv := Value{typ: typeInt, n: uint64(k)}
+	last := len(t.keys) - 1
+	if last >= 0 && t.keys[last].RawEqual(kv) {
+		t.keys[last] = Nil
+		t.keys = t.keys[:last]
+		return
+	}
+	if len(t.keys) <= shortKeys && t.movedSlots() == nil {
+		for i, existing := range t.keys {
+			if existing.RawEqual(kv) {
+				keys := append(t.beginCompaction(), t.keys[:i]...)
+				t.endCompaction(append(keys, t.keys[i+1:]...))
+				return
 			}
-			return
 		}
+		return
+	}
+	e := t.ensureExtra()
+	if e.moved == nil {
+		e.moved = &movedSlots{keys: make(map[int64]struct{})}
+	}
+	e.moved.keys[k] = struct{}{}
+	if t.lowTomb == 0 || k < int64(t.lowTomb) {
+		t.lowTomb = int32(k)
+	}
+}
+
+// arrayCovers reports whether k is an integer key within the array part.
+func (t *Table) arrayCovers(k Value) bool {
+	return k.typ == typeInt && k.ival() >= 1 && k.ival() <= int64(len(t.array))
+}
+
+// compactMovedSlots drops the slots of moved keys once they make up half of the
+// ordered keys, which pays for the pass, or if the list is short.
+func (t *Table) compactMovedSlots() {
+	if m := t.movedSlots(); m != nil && (len(t.keys) <= shortKeys || len(m.keys) >= len(t.keys)/2) {
+		t.dropMovedSlots()
+	}
+}
+
+// dropMovedSlots removes the slots of all moved keys from the ordered keys. The
+// others keep their order but not their slots, which a traversal by next() does
+// not mind: it continues from its key.
+func (t *Table) dropMovedSlots() {
+	m := t.movedSlots()
+	keys := t.beginCompaction()
+	for _, k := range t.keys {
+		if !m.has(k) {
+			keys = append(keys, k)
+		}
+	}
+	t.endCompaction(keys)
+}
+
+// beginCompaction returns an empty slice to which the caller must append, in
+// order, the entries of t.keys that are to stay, and then call endCompaction.
+// It is on the same backing array, unless a ForEach is reading that.
+func (t *Table) beginCompaction() []Value {
+	if t.isWalked() {
+		return make([]Value, 0, len(t.keys))
+	}
+	return t.keys[:0]
+}
+
+// endCompaction replaces the ordered keys with keys, which must not contain
+// slots of moved keys any more.
+func (t *Table) endCompaction(keys []Value) {
+	if !t.isWalked() {
+		// Zero the vacated tail: with a co-allocated inline backing those slots
+		// live as long as the Table and would pin their keys.
+		clear(t.keys[len(keys):])
+	}
+	t.keys = keys
+	t.keyShifts++
+	if m := t.movedSlots(); m != nil {
+		if t.iterBound > 0 {
+			t.iterBound -= m.iter
+		}
+		t.extra.moved = nil
+	}
+	if d := t.deadTracking(); d != nil {
+		// Slot indices shifted, so the "no tombstone below here" bound is void.
+		d.scan = 0
 	}
 }
 
@@ -1179,7 +1307,8 @@ func (t *Table) checkInvariants() error {
 	if !tableDebugChecks {
 		return nil
 	}
-	dead := 0
+	dead, movedSeen := 0, 0
+	m := t.movedSlots()
 	for i, k := range t.keys {
 		if k.IsNil() {
 			dead++
@@ -1191,7 +1320,14 @@ func (t *Table) checkInvariants() error {
 			}
 		}
 		if _, alive := t.getKeyValue(k); !alive {
-			dead++
+			if m.has(k) {
+				movedSeen++
+				if !t.arrayCovers(k) {
+					return fmt.Errorf("slot of moved key %d, but the array part does not cover it", k.ival())
+				}
+			} else {
+				dead++
+			}
 			if k.typ == typeInt && k.ival() >= 1 && k.ival() <= math.MaxInt32 && (t.lowTomb == 0 || k.ival() < int64(t.lowTomb)) {
 				return fmt.Errorf("lowTomb = %d, but there is a tombstone for %d", t.lowTomb, k.ival())
 			}
@@ -1201,6 +1337,9 @@ func (t *Table) checkInvariants() error {
 		if _, alive := t.getKeyValue(k); alive && k.typ == typeInt && k.ival() >= 1 && k.ival() <= int64(len(t.array)) {
 			return fmt.Errorf("key %d is live in the hash part, but the array part covers it", k.ival())
 		}
+	}
+	if m != nil && (len(m.keys) == 0 || len(m.keys) != movedSeen) {
+		return fmt.Errorf("%d moved keys, but keys slice holds %d", len(m.keys), movedSeen)
 	}
 	if dead != t.deadKeys {
 		return fmt.Errorf("deadKeys = %d, but keys slice holds %d tombstones", t.deadKeys, dead)
@@ -1505,7 +1644,17 @@ func (t *Table) releaseArrayIndices(old int) {
 // moves. It scans t.keys once for all of these indices, and lowTomb then rules
 // out further scans until another key in that range is deleted from the hash
 // part, so popping the elements of a stack one by one stays linear.
+//
+// Slots of moved keys are dropped altogether, as they would have been when the
+// keys moved had that been cheap.
 func (t *Table) dropIndexTombstones(n int) {
+	if t.movedSlots() != nil {
+		t.dropMovedSlots()
+		if t.deadKeys == 0 {
+			t.lowTomb = 0
+			return
+		}
+	}
 	d := t.deadTracking()
 	low := int64(0)
 	for i, k := range t.keys {
@@ -1538,16 +1687,15 @@ func (t *Table) rehashToArray() {
 		// promoteIntKeysTo caps its own sizing the same way and then drains
 		// through here, so this is the single place the bound is enforced.
 		if len(t.array) >= maxTableEntries {
-			return
+			break
 		}
 		nextIdx := int64(len(t.array) + 1)
-		nextIdxKey := Value{typ: typeInt, n: uint64(nextIdx)}
 		// Check integer hash first (most common case)
 		if t.intHash != nil {
 			if v, ok := t.intHash[nextIdx]; ok && !v.IsNil() {
 				t.array = append(t.array, v)
 				delete(t.intHash, nextIdx)
-				t.removeLiveKey(nextIdxKey)
+				t.moveKeyOut(nextIdx)
 				continue
 			}
 		}
@@ -1556,12 +1704,13 @@ func (t *Table) rehashToArray() {
 			if v, ok := t.hash[nextIdx]; ok && !v.IsNil() {
 				t.array = append(t.array, v)
 				delete(t.hash, nextIdx)
-				t.removeLiveKey(nextIdxKey)
+				t.moveKeyOut(nextIdx)
 				continue
 			}
 		}
 		break
 	}
+	t.compactMovedSlots()
 }
 
 // Len returns the length of the table (# operator).
@@ -1708,6 +1857,9 @@ func (t *Table) enableWeakMode(mode weakTableMode) {
 	t.deadKeys = 0
 	t.lowTomb = 0
 	t.clearDeadTracking()
+	if t.extra != nil {
+		t.extra.moved = nil
+	}
 
 	// Publish the weak backend and register for the global sweep atomically
 	// under the registry lock. sweepAllWeakTables() may run concurrently in a
@@ -1751,6 +1903,9 @@ func (t *Table) Next(key Value) (Value, Value, error) {
 		// Start iteration: snapshot the hash key count so that keys added
 		// during traversal don't extend iteration indefinitely.
 		t.iterBound = len(t.keys)
+		if m := t.movedSlots(); m != nil {
+			m.iter = len(m.keys)
+		}
 		// Start iteration: find first non-nil array entry
 		if kv, vv, ok := t.nextArrayEntry(0); ok {
 			return kv, vv, nil
@@ -1852,7 +2007,14 @@ func (t *Table) firstLiveHashEntry() (Value, Value, bool) {
 	if t.iterBound > 0 && t.iterBound < bound {
 		bound = t.iterBound
 	}
-	for i := 0; i < bound; i++ {
+	i := 0
+	if m := t.movedSlots(); m != nil {
+		for m.lead < bound && m.has(t.keys[m.lead]) {
+			m.lead++
+		}
+		i = m.lead
+	}
+	for ; i < bound; i++ {
 		k := t.keys[i]
 		if v, alive := t.getKeyValue(k); alive {
 			t.iterIdx = int32(i)
@@ -1924,12 +2086,40 @@ func (t *Table) ForEach(fn func(key, value Value) bool) {
 			}
 		}
 	}
-	// Index rather than range: the callback may insert, which can reallocate
-	// t.keys and zero the abandoned backing array. A ranged loop captures the
-	// old slice header and would then read wiped entries, silently skipping
-	// every key after the insert.
-	for i := 0; i < len(t.keys); i++ {
-		k := t.keys[i]
+	if len(t.keys) == 0 {
+		return
+	}
+	// The callback may insert, which can reallocate t.keys: hence the index, and
+	// a fresh look at t.keys in every step. It may also make keys change their
+	// slots, by storing a new integer key or by clearing an element. The walk
+	// then goes on in the old backing array, which being a walker preserves.
+	//
+	// That is only needed if there is an integer key to move, a slot of a moved
+	// key still to drop, or a tombstone that a new key could take over. Without
+	// those, no key present now changes its slot unless the callback adds keys,
+	// which Lua does not permit during a traversal. Such a walk does not write
+	// to the table, so that goroutines sharing one do not contend for it. The
+	// counter is atomic since the others may read a table at once too.
+	walked := len(t.intHash) > 0 || t.deadKeys > 0 || t.movedSlots() != nil
+	if walked {
+		atomic.AddInt32(&t.walkers, 1)
+		first := t.keys
+		defer func() {
+			if atomic.AddInt32(&t.walkers, -1) == 0 && cap(first) <= skInline &&
+				(cap(t.keys) == 0 || &first[0] != &t.keys[:1][0]) {
+				clear(first[:cap(first)]) // see appendKey
+			}
+		}()
+	}
+	keys, shifts := t.keys, t.keyShifts
+	for i := 0; ; i++ {
+		if !walked || t.keyShifts == shifts {
+			keys = t.keys
+		}
+		if i >= len(keys) {
+			return
+		}
+		k := keys[i]
 		if v, alive := t.getKeyValue(k); alive {
 			if !fn(k, v) {
 				return
