@@ -695,6 +695,7 @@ func (fs *funcState) addConstant(v Value) int {
 }
 
 // addProto adds a child prototype and returns its index (for OP_CLOSURE).
+// compileFunc has already checked that the index fits.
 func (fs *funcState) addProto(p *Proto) int {
 	idx := len(fs.proto.Protos)
 	fs.proto.Protos = append(fs.proto.Protos, p)
