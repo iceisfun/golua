@@ -629,3 +629,48 @@ func TestChan_VMReuseAfterCancel(t *testing.T) {
 		t.Fatalf("expected 42, got: %v", results)
 	}
 }
+
+// noCloseChanProvider creates channels that scripts may not close.
+type noCloseChanProvider struct{ *vm.DefaultChanProvider }
+
+func (p noCloseChanProvider) Capabilities(ctx context.Context) vm.LuaChanCaps {
+	caps := p.DefaultChanProvider.Capabilities(ctx)
+	caps.AllowClose = false
+	return caps
+}
+
+// TestChan_WrapChannelWithoutProvider wraps a channel for a VM that has no chan
+// provider: the channel's own provider decides what the handle offers.
+func TestChan_WrapChannelWithoutProvider(t *testing.T) {
+	run := func(name string, ch *vm.LuaChannel, provider vm.LuaChanProvider, source string) {
+		t.Helper()
+		v := vm.New()
+		if provider != nil {
+			if err := v.SetChanProvider(provider); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stdlib.Open(v)
+		v.SetGlobal("ch", stdlib.WrapChannel(v, ch))
+		if _, err := v.Run(compileChunk(t, name, source)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	ch := vm.NewDefaultChanProvider().NewChannel(context.Background(), 1)
+	run("own provider", ch, nil, `
+		assert(chan == nil)
+		ch:send(42)
+		local val, ok = ch:recv()
+		assert(val == 42 and ok)
+		ch:close()
+	`)
+	run("no provider at all", &vm.LuaChannel{}, nil, `
+		assert(type(ch) == "table" and ch.send == nil and ch.recv == nil and ch.close == nil)
+	`)
+	// The VM's provider, when set, still decides.
+	ch = vm.NewDefaultChanProvider().NewChannel(context.Background(), 1)
+	run("vm provider", ch, noCloseChanProvider{vm.NewDefaultChanProvider()}, `
+		assert(ch.send and ch.recv and ch.close == nil)
+	`)
+}

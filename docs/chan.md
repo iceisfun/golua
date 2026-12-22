@@ -82,7 +82,9 @@ All capabilities enabled. Channels use Go's native `chan` type. Each channel get
 
 ## Security
 
-- Without a provider, `chan` does not exist
+- Without a provider, `chan` does not exist. The host can still pass a channel to
+  the script with `stdlib.WrapChannel`; the handle then offers the operations
+  allowed by the provider that created the channel
 - Capabilities independently gate each operation
 - Channels from different providers are rejected by `chan.select` (VM boundary safety)
 - No goroutines or shared memory are exposed to Lua
