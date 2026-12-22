@@ -145,7 +145,8 @@ type VM struct {
 	instrSynced   int64           // value of instrCount at the last budget sync
 	instrBudget   *instrBudget    // instruction budget shared with the coroutine family
 	callDepthBase int             // inherited call depth from parent VM (for coroutines)
-	closeDepth    *int32          // shared counter tracking nested coroutine.close depth (atomic)
+	closeDepth    int             // close-chain levels this VM is in, running or suspended
+	closeBase     int             // close-chain depth of the VM that runs this coroutine
 	metaCallDepth int             // >0 when inside a metamethod call chain (for "C stack overflow" message)
 
 	// GC rate limiting and mode tracking
@@ -336,7 +337,6 @@ func New(opts ...VMOption) *VM {
 		globals:       NewEmptyTable(),
 		state:         &vmState{gcMode: "generational", gcRunning: true},
 		instrBudget:   &instrBudget{},
-		closeDepth:    new(int32),
 		ctx:           context.Background(),
 		gcQueue:       &gcQueue{},
 		internalState: make(map[string]any),
@@ -913,7 +913,6 @@ func NewCoroutineVM(parent *VM, yieldCh, resumeCh chan []Value, coID int) *VM {
 		printProvider:   parent.printProvider,
 		instrBudget:     parent.instrBudget,
 		callDepthBase:   parent.callDepthBase + len(parent.callStack),
-		closeDepth:      parent.closeDepth,
 		captureOutput:   parent.captureOutput,
 		outputLines:     parent.outputLines,
 		gcQueue:         parent.gcQueue,
@@ -952,6 +951,10 @@ func NewCoroutineVM(parent *VM, yieldCh, resumeCh chan []Value, coID int) *VM {
 // raised limit until control is handed over again; without it the coroutine
 // would be over the limit before its first call.
 //
+// The depth of nested __close passes (see EnterCloseChain) is from's as well, so
+// that it bounds recursion through coroutines without counting those that are
+// merely suspended inside a handler.
+//
 // Call it only while no goroutine is running vm, from the goroutine that owns
 // from, and with a happens-before edge to the goroutine that will run vm.
 func (vm *VM) InheritControls(from *VM) {
@@ -960,6 +963,7 @@ func (vm *VM) InheritControls(from *VM) {
 	vm.limits = from.limits
 	vm.SyncInstructionBudget()
 	vm.callDepthBase = min(vm.callDepthBase, from.callDepthBase+len(from.callStack))
+	vm.closeBase = from.closeBase + from.closeDepth
 	vm.msgHandlerDepth = 0
 	if limit := vm.maxCallDepth(); limit > 0 && from.msgHandlerDepth > limit {
 		vm.msgHandlerDepth = from.msgHandlerDepth
@@ -1265,19 +1269,21 @@ func (vm *VM) hasCFrame() bool {
 	return false
 }
 
-// EnterCloseChain atomically increments the shared close-depth counter and
-// returns true if the new depth exceeds the call-depth limit (i.e. "C stack
-// overflow"). The caller must call ExitCloseChain when done regardless of
-// the return value.
+// EnterCloseChain enters one more level of nested __close passes and returns
+// true if the depth now exceeds the call-depth limit (i.e. "C stack overflow").
+// The depth is that of the VMs being executed: this one, the one that resumed
+// or closes it, and so on, like the C-call count lua_resume takes from the
+// resuming thread. The caller must call ExitCloseChain on the same VM when done
+// regardless of the return value.
 func (vm *VM) EnterCloseChain() bool {
-	depth := atomic.AddInt32(vm.closeDepth, 1)
+	vm.closeDepth++
 	max := vm.maxCallDepth()
-	return max > 0 && int(depth) > max
+	return max > 0 && vm.closeBase+vm.closeDepth > max
 }
 
-// ExitCloseChain decrements the shared close-depth counter.
+// ExitCloseChain leaves a level entered with EnterCloseChain.
 func (vm *VM) ExitCloseChain() {
-	atomic.AddInt32(vm.closeDepth, -1)
+	vm.closeDepth--
 }
 
 // callMetamethod calls a metamethod with 2 arguments and returns the first result.

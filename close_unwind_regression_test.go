@@ -223,3 +223,187 @@ func TestHostProtectedCallInsideXpcall(t *testing.T) {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
+
+// closeChainLimit is a call-depth limit, which is also the bound on nested
+// __close passes, that a few hundred coroutines can reach.
+const closeChainLimit = 250
+
+func newCloseChainVM(t *testing.T) *vm.VM {
+	t.Helper()
+	v := newCloseUnwindVM(t)
+	v.SetLimits(vm.Limits{MaxCallDepth: closeChainLimit})
+	return v
+}
+
+// TestCloseChainCountsActiveRecursion checks that the bound on nested __close
+// passes counts the passes being executed, and not those of coroutines that are
+// suspended inside a handler. The expected results are those of Lua 5.4.8.
+func TestCloseChainCountsActiveRecursion(t *testing.T) {
+	// suspend(n) leaves n coroutines suspended in a handler of an error unwind.
+	const suspend = `
+		local alive = {}
+		local function suspend(n)
+			for i = 1, n do
+				local co = coroutine.create(function()
+					pcall(function()
+						local a <close> = C(function() coroutine.yield() end)
+						error 'x'
+					end)
+					return 'finished'
+				end)
+				assert(coroutine.resume(co))
+				alive[#alive + 1] = co
+			end
+		end
+		local function unwind()
+			local closed = false
+			local _, e = pcall(function()
+				local a <close> = C(function() closed = true end)
+				error('x', 0)
+			end)
+			T(closed, e)
+		end
+		suspend(300)`
+	tests := []struct{ name, source, want string }{
+		{"later unwind", suspend + ` unwind()`, "true x"},
+		{"later unwind in a coroutine", suspend + ` coroutine.wrap(unwind)()`, "true x"},
+		{"later coroutine.close", suspend + `
+			local co = coroutine.create(function()
+				local a <close> = C(function() T 'closed' end)
+				coroutine.yield()
+			end)
+			coroutine.resume(co)
+			T(coroutine.close(co))`, "closed;true"},
+		{"later coroutine.wrap error", suspend + `
+			T(pcall(coroutine.wrap(function()
+				local a <close> = C(function() T 'closed' end)
+				error({}, 0)
+			end)) == false)`, "closed;true"},
+		{"suspended ones resume and close", suspend + `
+			local n = 0
+			for i, co in ipairs(alive) do
+				if i % 2 == 0 then
+					if select(2, coroutine.resume(co)) == 'finished' then n = n + 1 end
+				elseif coroutine.close(co) then
+					n = n + 1
+				end
+			end
+			T(n)
+			unwind()`, "300;true x"},
+		{"created deep, resumed shallow", `
+			local cos = {}
+			local function nest(n)
+				cos[#cos + 1] = coroutine.create(function()
+					local closed = 0
+					local function inner(k)
+						if k == 0 then return end
+						pcall(function()
+							local a <close> = C(function() closed = closed + 1 inner(k - 1) end)
+							error 'x'
+						end)
+					end
+					inner(40)
+					return closed
+				end)
+				if n == 0 then return end
+				pcall(function()
+					local a <close> = C(function() nest(n - 1) end)
+					error 'x'
+				end)
+			end
+			nest(40)
+			T(select(2, coroutine.resume(cos[#cos])))`, "40"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _, exited := runCloseUnwind(t, newCloseChainVM(t), tt.source+"\nreturn table.concat(log, ';')")
+			if exited || got != tt.want {
+				t.Errorf("got  %s\nwant %s", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestCloseChainBoundsRecursion checks that __close handlers which recurse by
+// erroring stop with a "C stack overflow" at the call-depth limit, also when every
+// level runs in a coroutine of its own, and that the VM then works normally.
+func TestCloseChainBoundsRecursion(t *testing.T) {
+	const report = `
+		T(depth > 20 and depth <= 250, overflow)
+		local closed = false
+		pcall(function() local a <close> = C(function() closed = true end) error 'x' end)
+		T(closed)`
+	const prelude = `
+		local depth, overflow = 0, false
+		local function note(e) if tostring(e):find('C stack overflow', 1, true) then overflow = true end end
+		local recurse
+		local function level()
+			local _, e = pcall(function()
+				local a <close> = C(function() depth = depth + 1 recurse() end)
+				error('x', 0)
+			end)
+			note(e)
+		end
+		`
+	tests := []struct{ name, source string }{
+		{"same coroutine", `recurse = level level()`},
+		{"through coroutine.resume", `
+			recurse = function() local _, e = coroutine.resume(coroutine.create(level)) note(e) end
+			level()`},
+		{"through coroutine.wrap", `
+			recurse = function() coroutine.wrap(level)() end
+			level()`},
+		{"through coroutines created beforehand", `
+			local cos = {}
+			for i = 1, 400 do cos[i] = coroutine.create(level) end
+			local next = 0
+			recurse = function() next = next + 1 coroutine.resume(cos[next]) end
+			level()`},
+		{"through coroutines resumed in the handler", `
+			local cos = {}
+			for i = 1, 400 do
+				cos[i] = coroutine.create(function()
+					pcall(function()
+						local a <close> = C(function() coroutine.yield() depth = depth + 1 recurse() end)
+						error('x', 0)
+					end)
+					local _, e = pcall(level)
+					note(e)
+				end)
+				coroutine.resume(cos[i])
+			end
+			local next = 0
+			recurse = function() next = next + 1 if cos[next] then coroutine.resume(cos[next]) end end
+			recurse()
+			depth = math.min(depth, 250)`},
+		{"through errors that escape coroutine.wrap", `
+			local function f()
+				local a <close> = C(function() depth = depth + 1 coroutine.wrap(f)() end)
+				error('x', 0)
+			end
+			local _, e = pcall(coroutine.wrap(f))
+			note(e)`},
+		{"through coroutine.close", `
+			local function f()
+				local a <close> = C(function()
+					depth = depth + 1
+					local co = coroutine.create(f)
+					coroutine.resume(co)
+					local _, e = coroutine.close(co)
+					note(e)
+				end)
+				coroutine.yield()
+			end
+			local co = coroutine.create(f)
+			coroutine.resume(co)
+			coroutine.close(co)`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _, exited := runCloseUnwind(t, newCloseChainVM(t), prelude+tt.source+report+"\nreturn table.concat(log, ';')")
+			if want := "true true;true"; exited || got != want {
+				t.Errorf("got  %s\nwant %s", got, want)
+			}
+		})
+	}
+}
