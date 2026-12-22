@@ -25,3 +25,7 @@ func BenchmarkArith(b *testing.B) {
 func BenchmarkQueens(b *testing.B) {
 	benchmarkScript(b, "queens.lua")
 }
+
+func BenchmarkConditions(b *testing.B) {
+	benchmarkScript(b, "conditions.lua")
+}
