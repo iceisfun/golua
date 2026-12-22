@@ -97,3 +97,19 @@ func BenchmarkTableSlidingWindow(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkTableHashFill fills the hash part with sparse integer keys.
+func BenchmarkTableHashFill(b *testing.B) {
+	for _, n := range []int{1000, 100000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				t := NewEmptyTable()
+				for j := 1; j <= n; j++ {
+					t.SetInt(j*97, True)
+				}
+				benchTableSink = t
+			}
+		})
+	}
+}

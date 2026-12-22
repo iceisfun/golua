@@ -1289,8 +1289,13 @@ func (t *Table) reuseOrAppendKey(k Value) {
 // is a no-op cost bounded by skInline.
 func (t *Table) appendKey(k Value) {
 	old := t.keys
-	if len(old) == cap(old) {
+	if n := len(old); n == cap(old) {
 		t.keysGrown = true
+		if n >= 1024 {
+			// Double instead of append's 1.25x taper, as growArrayForAppend does.
+			t.keys = make([]Value, n, 2*n)
+			copy(t.keys, old)
+		}
 	}
 	t.keys = append(t.keys, k)
 	if c := cap(old); c > 0 && c <= skInline && len(old) == c {
@@ -1730,22 +1735,22 @@ func (t *Table) RawSetArray(i int, value Value) {
 }
 
 // growArrayForAppend makes room for one more element in a full array part.
-// Small arrays grow 4x (0→4→16→64) instead of relying on append's 2x
-// doubling, halving the realloc cascade for the common
-// `t = {}; for i = 1, n do t[i] = v end` fill pattern; from cap 64 up,
-// growth is left to append's normal policy. The explicit make is bounded
-// (cap ≤ 256 Values ≈ 10 KB), far below maxTableEntries, so the runaway
-// OOM cap in the callers is unaffected. Note cap(t.array) is faintly
-// observable via next(): integer keys in (len, cap] are treated as
-// deleted former array slots rather than "invalid key to 'next'"; this
-// lenience window already existed with append slack and merely widens.
+// Small arrays grow 4x (0→4→16→64), halving the realloc cascade for the
+// common `t = {}; for i = 1, n do t[i] = v end` fill pattern; from there they
+// double, as reference Lua's do. append's own policy tapers to 1.25x past 256
+// elements, which copies and allocates about five times the final size over a
+// long fill where doubling allocates twice it. Callers check maxTableEntries
+// first, and the capacity never exceeds it, so the runaway OOM cap is
+// unaffected. Note cap(t.array) is faintly observable via next(): integer keys
+// in (len, cap] are treated as deleted former array slots rather than "invalid
+// key to 'next'"; any append slack opens that window.
 func (t *Table) growArrayForAppend() {
-	if c := cap(t.array); len(t.array) == c && c < 64 {
-		nc := c * 4
-		if nc == 0 {
-			nc = 4
+	if c := cap(t.array); len(t.array) == c {
+		nc := c * 2
+		if c < 64 {
+			nc = max(c*4, 4)
 		}
-		na := make([]Value, len(t.array), nc)
+		na := make([]Value, len(t.array), min(nc, maxTableEntries))
 		copy(na, t.array)
 		t.array = na
 	}
