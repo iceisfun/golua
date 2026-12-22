@@ -2,6 +2,7 @@ package vm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -99,66 +100,109 @@ func dateTimeFromTime(t time.Time, hasDST bool) *LuaDateTime {
 	}
 }
 
+// resolveLocalTime turns broken-down local time into an instant the way C's
+// mktime does: out-of-range fields are normalized, a wall-clock time the zone
+// skips is moved forward over the gap, and isdst, when given, says which of the
+// zone's offsets the fields are to be read with.
+//
+// Seconds outside a minute are elapsed time, not wall-clock time: the fields are
+// resolved with the nearest valid second and the rest is added to the instant,
+// so sec+3600 is an hour later even when the clocks change in between.
 func resolveLocalTime(input LuaTimeInput) (time.Time, error) {
-	base := time.Date(input.Year, time.Month(input.Month), input.Day, input.Hour, input.Min, input.Sec, 0, time.Local)
+	sec := min(max(input.Sec, 0), 59)
+	extra := int64(input.Sec - sec)
+	input.Sec = sec
+	t, err := resolveWallClock(input)
+	if err != nil {
+		return time.Time{}, err
+	}
+	t = time.Unix(t.Unix()+extra, 0)
 	// os.time bounds the RAW year field to C's int tm_year width before we get
 	// here, but field normalization can still roll the year past that limit
 	// (e.g. sec=60 carries into the next minute/hour/.../year). C's mktime
 	// returns -1 in that case; reject a normalized year outside int32+1900 so
 	// os.time errors instead of silently returning a timestamp.
-	if y := base.Year(); y > math.MaxInt32+1900 || y < math.MinInt32+1900 {
-		return time.Time{}, fmt.Errorf("time result cannot be represented in this installation")
+	if y := t.Year(); y > math.MaxInt32+1900 || y < math.MinInt32+1900 {
+		return time.Time{}, errTimeNotRepresentable
 	}
-	if !input.HasIsDST {
+	return t, nil
+}
+
+// resolveWallClock is resolveLocalTime for a second within its minute.
+func resolveWallClock(input LuaTimeInput) (time.Time, error) {
+	date := func(loc *time.Location) time.Time {
+		return time.Date(input.Year, time.Month(input.Month), input.Day, input.Hour, input.Min, input.Sec, 0, loc)
+	}
+	base := date(time.Local)
+
+	// wall is the requested wall clock read as if it were UTC, so an instant t
+	// shows that wall clock exactly when t plus the offset in force at t is wall.
+	wall := date(time.UTC).Unix()
+	if !showsWallClock(base, wall) {
+		// The fields name a time that does not exist: the clocks jumped over
+		// it. time.Date then uses the offset from one side of the jump or the
+		// other, depending on the zone. The offset in force at its result is
+		// the one from the other side, which gives the second candidate.
+		other := atOffsetOf(base, wall)
+		if !showsWallClock(other, wall) {
+			return skippedTime(base, other, input), nil
+		}
+		base = other
+	}
+	if !input.HasIsDST || base.IsDST() == input.IsDST {
 		return base, nil
 	}
 
-	// C's mktime uses tm_isdst as a hint: when isdst=1, it uses the DST
-	// offset; when isdst=0, it uses the standard offset. This matters even
-	// for dates that are unambiguously in one zone — mktime will use the
-	// requested offset and normalize the wall clock fields.
-	//
-	// To replicate this in Go, we find which offsets the timezone uses
-	// (standard vs DST) by sampling across the year, then pick the offset
-	// matching the isdst hint and compute the Unix timestamp directly.
-
-	type zoneInfo struct {
-		offset int
-		isDST  bool
-	}
-	var zones []zoneInfo
-	seen := map[int]bool{}
-	addOffset := func(t time.Time) {
-		_, off := t.Zone()
-		if !seen[off] {
-			seen[off] = true
-			zones = append(zones, zoneInfo{off, t.IsDST()})
-		}
-	}
-	// Sample each month to find both standard and DST offsets
-	for m := 1; m <= 12; m++ {
-		addOffset(time.Date(input.Year, time.Month(m), 15, 12, 0, 0, 0, time.Local))
-	}
-	// Also sample near the target date
-	for _, delta := range []time.Duration{-48 * time.Hour, -24 * time.Hour, 0, 24 * time.Hour, 48 * time.Hour} {
-		addOffset(base.Add(delta))
-	}
-
-	// Find the offset matching the requested DST state
-	localBase := time.Date(input.Year, time.Month(input.Month), input.Day, input.Hour, input.Min, input.Sec, 0, time.UTC)
-
-	// First try: find an offset where the zone's DST flag matches the request
-	for _, z := range zones {
-		if z.isDST == input.IsDST {
-			cand := time.Unix(localBase.Unix()-int64(z.offset), 0).In(time.Local)
-			return cand, nil
+	// The time exists but not with the requested isdst. Like glibc, take the
+	// offset in force at the nearest time that has it and read the fields with
+	// that. The stride is shorter than any period of (non-)DST on record, and
+	// the reach covers half of the longest one, so none is stepped over.
+	const (
+		stride = 601200
+		reach  = 457243209/2 + stride
+	)
+	for delta := int64(stride); delta < reach; delta += stride {
+		for _, d := range [2]int64{-delta, delta} {
+			if near := time.Unix(base.Unix()+d, 0); near.IsDST() == input.IsDST {
+				return atOffsetOf(near, wall), nil
+			}
 		}
 	}
 
-	// No zone in this year matches the requested DST state. C's mktime
-	// returns -1 here (e.g., requesting isdst=1 under TZ=UTC); reference
-	// Lua surfaces that as a runtime error.
-	return time.Time{}, fmt.Errorf("time result cannot be represented in this installation")
+	// The zone has no such period around that time (e.g. isdst=true under
+	// TZ=UTC), so there is no offset to read the fields with.
+	return time.Time{}, errTimeNotRepresentable
+}
+
+var errTimeNotRepresentable = errors.New("time result cannot be represented in this installation")
+
+// showsWallClock reports whether a local clock reads wall (seconds since the
+// epoch as if the wall clock were UTC) at t.
+func showsWallClock(t time.Time, wall int64) bool {
+	_, offset := t.Zone()
+	return t.Unix()+int64(offset) == wall
+}
+
+// atOffsetOf reads wall with the UTC offset in force at t.
+func atOffsetOf(t time.Time, wall int64) time.Time {
+	_, offset := t.Zone()
+	return time.Unix(wall-int64(offset), 0)
+}
+
+// skippedTime picks the instant for a wall-clock time inside a gap, given its
+// readings with the offsets before and after the jump. Without isdst it is the
+// later one, which lands past the gap by as much as the fields were into it: a
+// loop that keeps adding an hour or a day to the fields then always advances.
+// With isdst it is the reading that uses the offset isdst asks for, which is
+// the one that lands on the other side of the change.
+func skippedTime(a, b time.Time, input LuaTimeInput) time.Time {
+	if a.Before(b) {
+		a, b = b, a
+	}
+	if input.HasIsDST && a.IsDST() == input.IsDST && b.IsDST() != input.IsDST {
+		return b
+	}
+	return a
 }
 
 // Getenv returns an environment variable, respecting the optional filter.
