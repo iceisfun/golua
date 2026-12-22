@@ -121,9 +121,15 @@ type VM struct {
 	// Message handler for xpcall: called inside ProtectedCall's recovery
 	// BEFORE the call stack is truncated, so debug.traceback can see
 	// the full stack. Set by xpcall and cleared after use.
-	msgHandler         Value
-	msgHandlerResult   Value
-	msgHandlerUsed     bool
+	msgHandler       Value
+	msgHandlerResult Value
+	msgHandlerUsed   bool
+	// disarmedMsgHandler holds the message handler while an error it has
+	// already handled travels from an inner protected boundary that re-raises
+	// it (gsub, sort, require, ...) to the next one. It keeps the handler from
+	// running twice on that error, and lets the next boundary re-arm it for
+	// errors raised by __close handlers. Nil whenever Lua code is running.
+	disarmedMsgHandler Value
 	lastErrorCallStack []callFrame // saved call stack from the last error
 
 	// inMsgHandler tracks whether we're inside an xpcall message handler.
@@ -391,7 +397,10 @@ func (vm *VM) RunArgs(proto *compiler.Proto, args []Value) ([]Value, error) {
 func (vm *VM) GetMsgHandler() Value { return vm.msgHandler }
 
 // SetMsgHandler sets the xpcall message handler.
-func (vm *VM) SetMsgHandler(h Value) { vm.msgHandler = h }
+func (vm *VM) SetMsgHandler(h Value) {
+	vm.msgHandler = h
+	vm.disarmedMsgHandler = Nil
+}
 
 // GetMsgHandlerResult returns the result from the last message handler call.
 func (vm *VM) GetMsgHandlerResult() Value { return vm.msgHandlerResult }
@@ -528,17 +537,20 @@ func (vm *VM) callMsgHandler(msgh Value, errVal Value, errorCallStack []callFram
 // progress does not run that xpcall's message handler on the errors it
 // catches, and leaves the handler armed for the xpcall's own error.
 func (vm *VM) ProtectedCall(fn Value, args []Value) ([]Value, error) {
-	if !vm.msgHandler.IsNil() {
+	if !vm.msgHandler.IsNil() || !vm.disarmedMsgHandler.IsNil() {
 		savedMsgHandler := vm.msgHandler
+		savedDisarmed := vm.disarmedMsgHandler
 		savedMsgHandlerUsed := vm.msgHandlerUsed
 		savedMsgHandlerResult := vm.msgHandlerResult
 		savedErrorCallStack := vm.lastErrorCallStack
 		vm.msgHandler = Nil
+		vm.disarmedMsgHandler = Nil
 		vm.msgHandlerUsed = false
 		vm.msgHandlerResult = Nil
 		vm.lastErrorCallStack = nil
 		defer func() {
 			vm.msgHandler = savedMsgHandler
+			vm.disarmedMsgHandler = savedDisarmed
 			vm.msgHandlerUsed = savedMsgHandlerUsed
 			vm.msgHandlerResult = savedMsgHandlerResult
 			vm.lastErrorCallStack = savedErrorCallStack
@@ -671,7 +683,11 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 			// handler then errors, the message handler is called AGAIN with
 			// the __close error, and that result replaces the original.
 			var msgh Value
-			if errorCallStack != nil {
+			if vm.msgHandler.IsNil() && !vm.disarmedMsgHandler.IsNil() {
+				// Handled at an inner boundary, which re-raised the error.
+				msgh = vm.disarmedMsgHandler
+				vm.disarmedMsgHandler = Nil
+			} else if errorCallStack != nil {
 				// Call message handler with original error first
 				msgh = vm.msgHandler
 				vm.msgHandler = Nil
@@ -701,7 +717,7 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 			if !skipTBC {
 				// Extract the Lua error value to pass to __close handlers
 				var closeErrVal Value
-				if vm.msgHandlerUsed {
+				if !msgh.IsNil() {
 					closeErrVal = vm.msgHandlerResult
 				} else if le, ok := r.(*LuaError); ok {
 					closeErrVal = le.Value
@@ -725,6 +741,7 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 					}
 				}
 			}
+			vm.disarmedMsgHandler = msgh
 			// Restore vm.top after __close handlers are done.
 			// When skipTBC is set (coroutine top-level), keep the stack
 			// intact so ClosePendingTBC can access TBC values later.

@@ -170,6 +170,15 @@ func TestCloseUnwindOrder(t *testing.T) {
 			end)
 			coroutine.resume(co)
 			T(coroutine.close(co))`, "b;a;true"},
+		{"nested xpcall keeps the outer handler", `
+			local function f()
+				local a <close> = C(function(_, e) T('a', e) xpcall(error, tostring) error('f', 0) end)
+				local b <close> = C(function(_, e) T('b', e) xpcall(type, tostring, 1) error('e', 0) end)
+				xpcall(function() end, tostring)
+				error('boom', 0)
+			end
+			T(xpcall(f, function(m) return 'H:' .. m .. ' ' .. tostring(debug.getinfo(3, 'f').func == f) end))`,
+			"b H:boom true;a H:e false;false H:f false"},
 		{"handler runs for a re-raised value", `
 			local function reraise(_, e) T('c', e) error(e, 0) end
 			T(xpcall(function()
@@ -178,6 +187,12 @@ func TestCloseUnwindOrder(t *testing.T) {
 				error('x', 0)
 			end, function(m) T('H', m) return m end))`,
 			"H x;H x;c x;H x;false x"},
+		{"handler stays armed across a library callback", `
+			T(xpcall(function()
+				local a <close> = C(function(_, e) T('a', e) error('y', 0) end)
+				string.gsub('s', 's', function() error('x', 0) end)
+			end, function(m) T('H', m) return '<' .. m .. '>' end))`,
+			"H x;a <x>;H y;false <y>"},
 		{"variables captured in a failed close handler", `
 			local get
 			pcall(function()

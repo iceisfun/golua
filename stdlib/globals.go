@@ -451,7 +451,16 @@ func luaXpcall(v *vm.VM) int {
 	}
 
 	// Set message handler so ProtectedCall can call it BEFORE truncating
-	// the call stack (allowing debug.traceback to see the full stack).
+	// the call stack (allowing debug.traceback to see the full stack). An
+	// enclosing xpcall gets its own handler back when this one returns.
+	savedMsgHandler := v.GetMsgHandler()
+	savedMsgHandlerUsed := v.IsMsgHandlerUsed()
+	savedMsgHandlerResult := v.GetMsgHandlerResult()
+	defer func() {
+		v.SetMsgHandler(savedMsgHandler)
+		v.SetMsgHandlerUsed(savedMsgHandlerUsed)
+		v.SetMsgHandlerResult(savedMsgHandlerResult)
+	}()
 	v.SetMsgHandler(msgh)
 	v.SetMsgHandlerUsed(false)
 	v.SetMsgHandlerResult(vm.Nil)
@@ -497,16 +506,8 @@ func luaXpcall(v *vm.VM) int {
 			finalErrVal = vm.NewString("<no error object>")
 		}
 		v.Set(1, finalErrVal)
-		// Clear message handler state
-		v.SetMsgHandler(vm.Nil)
-		v.SetMsgHandlerUsed(false)
-		v.SetMsgHandlerResult(vm.Nil)
 		return 2
 	}
-	// Clear message handler state on success
-	v.SetMsgHandler(vm.Nil)
-	v.SetMsgHandlerUsed(false)
-	v.SetMsgHandlerResult(vm.Nil)
 
 	// Success: return true followed by all results
 	v.EnsureStack(v.Base() + 1 + len(results))
