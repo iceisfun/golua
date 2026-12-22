@@ -37,11 +37,13 @@ type Lexer struct {
 	input          string // full source text
 	pos            int    // current byte position in input
 	line           int    // current line number (1-based)
-	col            int    // current column number (1-based)
+	col            int    // 1-based column just past the current character
 	current        rune   // current character (eof at end)
 	curOffset      int    // byte offset of the current character
 	rawByte        bool   // true when current holds a raw byte (invalid UTF-8)
 	stringRawStart int    // byte position of opening delimiter for string scanning (used in "near" context)
+
+	stringStart token.Pos // position of the opening delimiter of the string being scanned
 }
 
 // New creates a new Lexer for the given source text.
@@ -82,6 +84,9 @@ func New(source, input string, stripShebang bool) *Lexer {
 // The rawByte flag is set when the current character is a raw invalid byte.
 func (l *Lexer) readChar() {
 	if l.pos >= len(l.input) {
+		if l.current != eof {
+			l.col++ // the end of input sits one column past the last character
+		}
 		l.curOffset = l.pos
 		l.current = eof
 		l.rawByte = false
@@ -121,6 +126,13 @@ func (l *Lexer) errorf(format string, args ...any) error {
 	return &token.PosError{Pos: l.currentPos(), Msg: fmt.Sprintf(format, args...)}
 }
 
+// spanError creates a lexer error at the current position for a literal that
+// begins at start and extends up to, but not including, the current character.
+func (l *Lexer) spanError(start token.Pos, msg string) error {
+	pos := l.currentPos()
+	return &token.PosError{Pos: pos, Msg: msg, Start: start, End: pos}
+}
+
 // stringNear returns the "near" context for an error during string scanning.
 // Returns the raw source text from the opening delimiter through the current
 // position, wrapped in single quotes. Matches Lua 5.4's txtToken(TK_STRING).
@@ -158,7 +170,7 @@ func (l *Lexer) stringNearExcludeCurrent() string {
 // helps identify the problem location.
 func (l *Lexer) stringErrorf(format string, args ...any) error {
 	msg := fmt.Sprintf(format, args...)
-	return &token.PosError{Pos: l.currentPos(), Msg: msg + " near " + l.stringNear()}
+	return l.stringSpanError(msg)
 }
 
 // finalizeStringErr constructs a PosError for a deferred escape-sequence
@@ -174,7 +186,20 @@ func (l *Lexer) finalizeStringErr(pendingMsg string) error {
 	if idx := strings.Index(pendingMsg, " near '"); idx >= 0 {
 		pendingMsg = pendingMsg[:idx]
 	}
-	return &token.PosError{Pos: l.currentPos(), Msg: pendingMsg + " near " + l.stringNear()}
+	return l.stringSpanError(pendingMsg)
+}
+
+// stringSpanError appends the "near" context to msg and creates an error that
+// covers the same text: the opening delimiter through the current character. A
+// newline or the end of input is not part of the covered range.
+func (l *Lexer) stringSpanError(msg string) error {
+	pos := l.currentPos()
+	end := pos
+	if l.current != eof && !isNewline(l.current) {
+		end.Offset = l.pos
+		end.Column++
+	}
+	return &token.PosError{Pos: pos, Msg: msg + " near " + l.stringNear(), Start: l.stringStart, End: end}
 }
 
 // incLine handles newline sequences: \n, \r, \n\r, \r\n.
@@ -186,10 +211,10 @@ func (l *Lexer) incLine() error {
 		l.readChar() // skip \n\r or \r\n
 	}
 	l.line++
+	l.col = 2 // the first character of the line has already been read
 	if l.line >= maxLines {
 		return l.errorf("chunk has too many lines")
 	}
-	l.col = 1
 	return nil
 }
 
@@ -330,7 +355,7 @@ func (l *Lexer) scanMinus(pos token.Pos) (token.Token, bool, error) {
 		sep := l.scanSep()
 		if sep >= 2 {
 			// Long comment
-			if err := l.scanLongString(nil, sep); err != nil {
+			if err := l.scanLongString(pos, nil, sep); err != nil {
 				return token.Token{}, false, err
 			}
 			return token.Token{}, false, nil // skip comment, keep scanning
@@ -364,8 +389,9 @@ func (l *Lexer) scanSep() int {
 }
 
 // scanLongString reads a long string/comment body. If buf is non-nil,
-// the content (minus delimiters) is collected into it.
-func (l *Lexer) scanLongString(buf *strings.Builder, sep int) error {
+// the content (minus delimiters) is collected into it. start is the position of
+// the token or comment, for error reporting.
+func (l *Lexer) scanLongString(start token.Pos, buf *strings.Builder, sep int) error {
 	startLine := l.line
 	l.readChar() // skip second bracket of opening
 
@@ -383,10 +409,7 @@ func (l *Lexer) scanLongString(buf *strings.Builder, sep int) error {
 			if buf == nil {
 				kind = "comment"
 			}
-			return &token.PosError{
-				Pos: token.Pos{Source: l.source, Line: l.line, Column: 1},
-				Msg: fmt.Sprintf("unfinished long %s (starting at line %d) near <eof>", kind, startLine),
-			}
+			return l.spanError(start, fmt.Sprintf("unfinished long %s (starting at line %d) near <eof>", kind, startLine))
 
 		case ']':
 			// Try to match closing bracket sequence ]===...===]
@@ -433,7 +456,7 @@ func (l *Lexer) scanBracketOrLongString(pos token.Pos) (token.Token, error) {
 	sep := l.scanSep()
 	if sep >= 2 {
 		var buf strings.Builder
-		if err := l.scanLongString(&buf, sep); err != nil {
+		if err := l.scanLongString(pos, &buf, sep); err != nil {
 			return token.Token{}, err
 		}
 		// Capture raw source text with delimiters for "near" context.
@@ -460,7 +483,7 @@ func (l *Lexer) scanBracketOrLongString(pos token.Pos) (token.Token, error) {
 		}, nil
 	}
 	if sep == 0 {
-		return token.Token{}, l.errorf("invalid long string delimiter")
+		return token.Token{}, l.spanError(pos, "invalid long string delimiter")
 	}
 	// sep == 1: just a plain '['
 	return token.Token{Type: token.Type('['), Literal: "[", Pos: pos}, nil

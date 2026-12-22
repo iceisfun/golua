@@ -927,3 +927,69 @@ func TestLineTerminatorForms(t *testing.T) {
 		})
 	}
 }
+
+// TestTokenColumns checks every token position against one computed from its
+// byte offset: columns are 1-based and count characters on every line, and the
+// end of input sits one column past the last character.
+func TestTokenColumns(t *testing.T) {
+	const body = "x = 1%[1]s  y = 'é' .. z%[1]s%[1]s\tif a then%[1]s--[[ c%[1]s c ]] b()%[1]s" +
+		"s = 'p\\%[1]sq' .. [[%[1]sl]] .. 'a\\z  %[1]s  b' r%[1]send -- tail"
+
+	for _, term := range []struct{ name, nl string }{
+		{"lf", "\n"}, {"cr", "\r"}, {"crlf", "\r\n"}, {"lfcr", "\n\r"},
+	} {
+		for _, src := range []string{
+			fmt.Sprintf(body, term.nl),
+			fmt.Sprintf(body, term.nl) + term.nl,
+			term.nl,
+			"x",
+			"",
+		} {
+			for _, tok := range mustTokenize(t, src) {
+				start := 0
+				if i := strings.LastIndexAny(src[:tok.Pos.Offset], "\r\n"); i >= 0 {
+					start = i + 1
+				}
+				want := len([]rune(src[start:tok.Pos.Offset])) + 1
+				if tok.Pos.Column != want {
+					t.Errorf("%s: %q: token %v at line %d offset %d has column %d, want %d",
+						term.name, src, tok, tok.Pos.Line, tok.Pos.Offset, tok.Pos.Column, want)
+				}
+			}
+		}
+	}
+}
+
+// TestLiteralErrorSpan checks that an error raised inside a string or long
+// comment carries the extent of the literal, while Pos stays where scanning
+// stopped, which is the line reference Lua reports.
+func TestLiteralErrorSpan(t *testing.T) {
+	for _, tc := range []struct {
+		src     string
+		msg     string // the full error, whose line is that of lua5.5.0
+		covered string
+	}{
+		{"x = 'abc", "t:1: unfinished string near <eof>", "'abc"},
+		{"x = 'abc\ny = 1", "t:1: unfinished string near ''abc'", "'abc"},
+		{"\nx = 'a\\\nbc\ny = 1", "t:3: unfinished string near ''a\\\nbc'", "'a\\\nbc"},
+		{"\nx = 'a\\", "t:2: unfinished string near <eof>", "'a\\"},
+		{"x = 'a\\qb'", "t:1: invalid escape sequence near ''a\\q'", "'a\\q"},
+		{"x = 'a\\xg'", "t:1: hexadecimal digit expected near ''a\\xg'", "'a\\xg"},
+		{"\nx = 'a\\999' y", "t:2: decimal escape too large near ''a\\999''", "'a\\999'"},
+		{"x = [[a\nb", "t:2: unfinished long string (starting at line 1) near <eof>", "[[a\nb"},
+		{"x = 1 --[[a\nb\n", "t:3: unfinished long comment (starting at line 1) near <eof>", "--[[a\nb\n"},
+	} {
+		_, err := New("t", tc.src, false).Tokenize()
+		pe, ok := err.(*token.PosError)
+		if !ok {
+			t.Errorf("%q: got error %v", tc.src, err)
+			continue
+		}
+		if pe.Error() != tc.msg {
+			t.Errorf("%q: message %q, want %q", tc.src, pe.Error(), tc.msg)
+		}
+		if got := tc.src[pe.Start.Offset:pe.End.Offset]; got != tc.covered {
+			t.Errorf("%q: error covers %q, want %q", tc.src, got, tc.covered)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package check
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -194,5 +195,40 @@ func TestCheckDiagnosticMessage(t *testing.T) {
 	if len(d.Message) > 0 && d.Message[0] >= '0' && d.Message[0] <= '9' {
 		// Heuristic: if it starts with a digit it might contain a position prefix
 		// This is fine — the message from PosError.Msg won't have the prefix.
+	}
+}
+
+func TestCheckSpans(t *testing.T) {
+	type span struct{ startLine, startCol, endLine, endCol int }
+	cases := []struct {
+		input string
+		want  []span
+	}{
+		// Columns are 1-based on every line.
+		{"x = )", []span{{1, 5, 1, 6}}},
+		{"local a\nx = )", []span{{2, 5, 2, 6}}},
+		{"local a\n) = 1", []span{{2, 1, 2, 2}}},
+		// The end of input lies one past the last character.
+		{"local a\nx =", []span{{2, 4, 2, 5}}},
+		// An unfinished string starts at its opening quote.
+		{"local x = 'abc", []span{{1, 11, 1, 15}}},
+		{"local x = 'abc\nlocal y = 1", []span{{1, 11, 1, 15}}},
+		{"local a\nlocal x = \"abc\nlocal y = 1", []span{{2, 11, 2, 15}}},
+		{"x = 'a\\q b'", []span{{1, 5, 1, 9}}},
+		{"x = 'a\\999 b'", []span{{1, 5, 1, 14}}},
+		// A literal that spans lines is covered from its first line, and
+		// recovery resumes after its last one.
+		{"x = 'a\\\nbc\ny = )", []span{{1, 5, 2, 3}, {3, 5, 3, 6}}},
+		{"local a\n  x = [[abc\nde", []span{{2, 7, 3, 3}}},
+		{"--[[abc\nde", []span{{1, 1, 2, 3}}},
+	}
+	for _, tc := range cases {
+		var got []span
+		for _, d := range Check("test", tc.input).Diagnostics {
+			got = append(got, span{d.StartLineNumber, d.StartColumn, d.EndLineNumber, d.EndColumn})
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%q: spans %v, want %v", tc.input, got, tc.want)
+		}
 	}
 }

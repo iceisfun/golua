@@ -16,6 +16,7 @@ func (l *Lexer) scanString(pos token.Pos) (token.Token, error) {
 	// Save position of opening delimiter for "near" context in error messages.
 	// l.pos is past the delimiter after readChar, so subtract 1 (ASCII delimiters).
 	l.stringRawStart = l.pos - 1
+	l.stringStart = pos
 	l.readChar() // skip opening delimiter
 
 	// pendingEscapeErr holds a deferred escape-sequence error (e.g. "decimal
@@ -33,12 +34,12 @@ func (l *Lexer) scanString(pos token.Pos) (token.Token, error) {
 			if pendingEscapeErrMsg != "" {
 				return token.Token{}, l.finalizeStringErr(pendingEscapeErrMsg)
 			}
-			return token.Token{}, l.errorf("unfinished string near <eof>")
+			return token.Token{}, l.spanError(l.stringStart, "unfinished string near <eof>")
 		case '\n', '\r':
 			if pendingEscapeErrMsg != "" {
 				return token.Token{}, l.finalizeStringErr(pendingEscapeErrMsg)
 			}
-			return token.Token{}, l.errorf("unfinished string near %s", l.stringNearExcludeCurrent())
+			return token.Token{}, l.spanError(l.stringStart, "unfinished string near "+l.stringNearExcludeCurrent())
 		case '\\':
 			ch, isUnicode, err := l.scanEscape()
 			if err != nil {
@@ -178,7 +179,7 @@ func (l *Lexer) scanEscape() (rune, bool, error) {
 		}
 		return -2, false, nil // sentinel: caller should not write this
 	case eof:
-		return 0, false, l.errorf("unfinished string near <eof>")
+		return 0, false, l.spanError(l.stringStart, "unfinished string near <eof>")
 	default:
 		if isDigit(ch) {
 			r, err := l.scanDecimalEscape()

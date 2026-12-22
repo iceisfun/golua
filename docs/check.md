@@ -68,18 +68,23 @@ func (r *Result) HasErrors() bool
 ```go
 type Diagnostic struct {
     Severity        int    // Hint, Info, Warning, or Error
+    Code            string // stable identifier, e.g. "unfinished-string"
     Message         string // human-readable error message
     StartLineNumber int    // 1-based line
     StartColumn     int    // 1-based column
     EndLineNumber   int    // 1-based line
-    EndColumn       int    // 1-based column
+    EndColumn       int    // 1-based column just past the range
 }
 ```
 
 ## Limitations
 
-- **One error per call** — the parser stops at the first error (no recovery).
-- **End = Start** — the parser doesn't track token spans, so end positions equal
-  start positions.
+- **Line-level recovery** — the parser stops at the first error; `Check` then
+  blanks the source through that line and parses the rest, up to 10 diagnostics.
+  Blanking the opening line of a multi-line construct can cause a follow-on
+  diagnostic on a later line.
+- **Approximate spans** — a diagnostic covers the offending token, or one column
+  when its width is unknown. An unfinished string or long comment is covered from
+  its opening delimiter to where scanning stopped, which can be on a later line.
 - **Error severity only** — only `Error` severity is currently produced (no
   warnings or hints yet).

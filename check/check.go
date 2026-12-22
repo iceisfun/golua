@@ -115,7 +115,9 @@ func Check(source, input string) *Result {
 	lines := strings.Split(input, "\n")
 	blankedThrough := 0 // count of leading lines already blanked
 	for len(r.Diagnostics) < maxDiagnostics {
-		errLine := d.StartLineNumber
+		// The parse stopped where the diagnostic ends: an unfinished string or
+		// long comment can start many lines earlier.
+		errLine := d.EndLineNumber
 		if errLine < 1 || errLine > len(lines) {
 			break // unpositioned error (e.g. bare "C stack overflow") — stop
 		}
@@ -153,6 +155,16 @@ func toDiagnostic(err error) Diagnostic {
 	d.StartColumn = pe.Pos.Column
 	d.EndLineNumber = pe.Pos.Line
 	d.EndColumn = pe.Pos.Column
+
+	// An error inside a string or long comment is raised where scanning stopped;
+	// the lexer records the extent of the literal separately.
+	if pe.Start.Line > 0 {
+		d.StartLineNumber = pe.Start.Line
+		d.StartColumn = pe.Start.Column
+		d.EndLineNumber = pe.End.Line
+		d.EndColumn = pe.End.Column
+		return d
+	}
 
 	// Widen the span so the editor renders a visible squiggle rather than a
 	// zero-width marker. Prefer the width of the "near '<token>'" clause the

@@ -163,6 +163,12 @@ type PosError struct {
 	// errors (notably "C stack overflow") via luaD_throw rather than
 	// luaX_syntaxerror, so they carry no position; set Bare for those.
 	Bare bool
+	// Start and End delimit the offending source text (End is just past it)
+	// when Pos does not mark its start. The lexer reports a string or long
+	// comment error where scanning stopped, which is the line reference Lua
+	// names, and sets these to the extent of the literal read so far. Both
+	// are the zero Pos when only Pos is known.
+	Start, End Pos
 }
 
 // Error returns the error message prefixed with source:line (without column),
