@@ -30,6 +30,12 @@ import (
 // has stopped.
 const coroutineStopGrace = time.Second
 
+// coroutineTerminateGrace is how long a resumer that has already waited out
+// coroutineStopGrace waits again after terminating the coroutine's VM. A
+// coroutine still executing Lua reaches a poll almost at once, so this stays
+// short: what outlasts it is parked in a native call.
+const coroutineTerminateGrace = coroutineStopGrace / 4
+
 // coArgType returns the type name for error messages, using "no value" when argc is insufficient.
 func coArgType(v *vm.VM, idx int) string {
 	return argTypeOrNone(v, v.Get(idx), v.ArgCount() < idx)
@@ -221,6 +227,11 @@ func (co *Coroutine) resumeWith(v *vm.VM, args []vm.Value) bool {
 	if co.resumeChClosed {
 		return false
 	}
+	// The coroutine works for v until it yields, so it runs under v's current
+	// context and limits, not those of the VM (or the request) that created or
+	// last resumed it. Its goroutine is not running, and reads them only after
+	// it has received args.
+	co.coVM.InheritControls(v)
 	co.status = statusRunning
 	if !co.started {
 		co.started = true
@@ -308,8 +319,16 @@ func reapCoroutines(v *vm.VM, ctx context.Context) {
 		sweepDone = ctx.Done()
 	}
 
+	// By the same token the handlers must not be cut short by the VM's own
+	// context, which is often that of the last request and long cancelled. The
+	// grace and Terminate bound them instead.
+	runCtx := v.Context()
+	if runCtx != nil && runCtx.Err() != nil {
+		runCtx = context.WithoutCancel(runCtx)
+	}
+
 	for _, co := range pending {
-		if !reapCoroutine(co, sweepDone) {
+		if !reapCoroutine(v, co, runCtx, sweepDone) {
 			// This coroutine's goroutine is still running Lua against the
 			// family's shared state and did not stop when asked. Waking the
 			// next coroutine now would set a second goroutine running alongside
@@ -340,15 +359,19 @@ func reapCoroutines(v *vm.VM, ctx context.Context) {
 // non-nil, is the caller's context: it can end the grace early but never
 // replaces it.
 //
+// The handlers run under v's limits and under runCtx.
+//
 // Returns whether the coroutine's goroutine actually stopped. A false return
 // means it is still executing Lua against state this VM family shares, so the
 // caller must not start another one alongside it.
-func reapCoroutine(co *Coroutine, sweepDone <-chan struct{}) bool {
+func reapCoroutine(v *vm.VM, co *Coroutine, runCtx context.Context, sweepDone <-chan struct{}) bool {
 	defer func() { _ = recover() }()
 
 	co.mu.Lock()
 	reap := co.started && co.status == statusSuspended && !co.resumeChClosed
 	if reap {
+		co.coVM.InheritControls(v)
+		co.coVM.SetContext(runCtx)
 		co.status = statusRunning
 		co.resumeChClosed = true
 	}
@@ -568,9 +591,13 @@ func coResume(v *vm.VM) int {
 // with it, and returning to the resumer's own bytecode would put two goroutines
 // into one VM family's state at once.
 //
-// Every caller reaches here because the family's context has been cancelled,
-// which the coroutine's VM observes at its own next interrupt poll, so the wait
-// normally ends within a few instructions. coroutineStopGrace is the backstop.
+// Every caller reaches here because its context has been cancelled, which the
+// coroutine's VM, resumed under the same context, observes at its own next
+// interrupt poll, so the wait normally ends within a few instructions.
+// coroutineStopGrace is the backstop. A coroutine that outlasts it is given up
+// for good: its VM is terminated, so that it cannot go on running Lua next to
+// the resumer, and unless that stops it, it is marked dead, so that it cannot be
+// resumed while its goroutine is still busy.
 func awaitCoroutineStop(co *Coroutine) {
 	timer := time.NewTimer(coroutineStopGrace)
 	defer timer.Stop()
@@ -583,7 +610,30 @@ func awaitCoroutineStop(co *Coroutine) {
 		// are consumed and dropped here, together with the abandoned resume that
 		// was the only thing that would ever have returned them.
 	case <-timer.C:
+		co.coVM.Terminate()
+		timer.Reset(coroutineTerminateGrace)
+		select {
+		case <-co.doneCh:
+		case <-co.yieldCh:
+		case <-timer.C:
+			co.abandon()
+		}
 	}
+}
+
+// abandon marks a coroutine dead whose goroutine has not stopped. Closing
+// resumeCh makes that goroutine unwind if it gets as far as a yield.
+func (co *Coroutine) abandon() {
+	co.mu.Lock()
+	defer co.mu.Unlock()
+	if co.status == statusDead {
+		// It died after all, and closes doneCh without blocking again.
+		return
+	}
+	co.status = statusDead
+	co.abandoned = true
+	co.resumeChClosed = true
+	close(co.resumeCh)
 }
 
 // runCoroutine runs the coroutine function in a goroutine
@@ -887,6 +937,7 @@ func coWrap(v *vm.VM) int {
 					} else {
 						errVal = vm.NewString(err.Error())
 					}
+					coVM.InheritControls(v)
 					if closeErr := coVM.ClosePendingTBC(errVal, true); closeErr != nil {
 						err = closeErr
 					}
@@ -1059,7 +1110,7 @@ func coClose(v *vm.VM) int {
 		// !started means no goroutine was ever launched, so nothing will close
 		// doneCh — and equally nothing else can be touching coVM. abandoned is
 		// the case where statusDead was published without the goroutine
-		// finishing (VM.Close stopped waiting for it):
+		// finishing (a cancelled resume or VM.Close stopped waiting for it):
 		// until doneCh closes, which may be never, that goroutine still owns
 		// coVM, so neither wait for it nor touch its VM.
 		co.mu.Lock()
@@ -1086,6 +1137,7 @@ func coClose(v *vm.VM) int {
 			coVM = nil
 		}
 		if coVM != nil {
+			coVM.InheritControls(v)
 			var errVal vm.Value
 			if coErr != nil {
 				if le, ok := coErr.(*vm.LuaError); ok {
@@ -1145,6 +1197,9 @@ func coClose(v *vm.VM) int {
 	co.mu.Lock()
 	co.status = statusRunning
 	co.resumeChClosed = true
+	// The handlers are the closer's work: its context and limits apply, not
+	// those of whoever resumed the coroutine last.
+	co.coVM.InheritControls(v)
 	co.mu.Unlock()
 
 	// If the coroutine goroutine is blocked on resumeCh, unblock it
