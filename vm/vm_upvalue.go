@@ -22,8 +22,25 @@ func (vm *VM) findOrCreateUpvalue(stackIdx int) *Upvalue {
 
 	// Create new open upvalue
 	uv := NewOpenUpvalue(vm, stackIdx)
-	vm.openUpvalues = append(vm.openUpvalues, uv)
+	vm.addOpenUpvalue(uv)
 	return uv
+}
+
+// addOpenUpvalue records a new open upvalue.
+func (vm *VM) addOpenUpvalue(uv *Upvalue) {
+	vm.openUpvalues = append(vm.openUpvalues, uv)
+	vm.openUpvalueEnd = max(vm.openUpvalueEnd, uv.stackIdx+1)
+}
+
+// tbcPending reports whether a to-be-closed variable is waiting at or above the
+// given stack level.
+func (vm *VM) tbcPending(level int) bool {
+	for _, idx := range vm.tbcVars {
+		if idx >= level {
+			return true
+		}
+	}
+	return false
 }
 
 // closeUpvalues closes all open upvalues at or above the given stack level,
@@ -215,15 +232,21 @@ func (vm *VM) closeHandlersProtected(level int, errVal Value, hasError bool, use
 
 // closeOpenUpvalues closes every open upvalue at or above the given stack level.
 func (vm *VM) closeOpenUpvalues(level int) {
+	if vm.openUpvalueEnd <= level {
+		return
+	}
+	end := 0
 	remaining := vm.openUpvalues[:0]
 	for _, uv := range vm.openUpvalues {
 		if uv.stackIdx >= level {
 			uv.Close()
 		} else {
 			remaining = append(remaining, uv)
+			end = max(end, uv.stackIdx+1)
 		}
 	}
 	vm.openUpvalues = remaining
+	vm.openUpvalueEnd = end
 }
 
 // CloseAllTBC closes all to-be-closed variables in the VM.
@@ -308,7 +331,7 @@ func (vm *VM) callCloseMetamethod(stackIdx int, errVal Value, hasError bool) {
 		}
 	}
 	if !closeFunc.IsNil() {
-		vm.pendingSuppressTracebackName = hasError || len(vm.callStack) == 0
+		vm.pending.suppressTracebackName = hasError || len(vm.callStack) == 0
 		// Lua 5.5: __close receives only the object on a normal close, and
 		// (object, errobj) on an error close. On the normal path there is no
 		// error object, so omit the second argument entirely (matching lfunc.c

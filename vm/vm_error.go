@@ -130,10 +130,10 @@ func (vm *VM) ArgErrorFuncName() (name, nameWhat string) {
 		// close run while unwinding an error has no name.
 		if fr := &vm.callStack[n-1]; fr.callName != "" && !fr.suppressTracebackName &&
 			n >= 2 && vm.callStack[n-2].closure != nil {
-			return fr.callName, fr.callNameWhat
+			return fr.callName, fr.callNameWhat.String()
 		}
 		// Bytecode resolution failed — try global table lookup.
-		fn := vm.callStack[n-1].funcValue
+		fn := vm.callStack[n-1].function()
 		if resolved, ok := vm.lookupNativeFuncName(fn); ok {
 			return resolved, ""
 		}
@@ -147,7 +147,7 @@ func (vm *VM) ArgErrorFuncName() (name, nameWhat string) {
 // out of the number of any other argument.
 func (vm *VM) ArgErrorExtraArgs() int {
 	if n := len(vm.callStack); n > 0 {
-		return vm.callStack[n-1].extraArgs
+		return int(vm.callStack[n-1].extraArgs)
 	}
 	return 0
 }

@@ -94,10 +94,10 @@ func recordHooks(v *VM, mask byte, log *[]hookEvent) {
 		// frame below them that is not the hook function itself.
 		for i := len(vm.callStack) - 2; i >= 0; i-- {
 			f := &vm.callStack[i]
-			if f.closure == nil && f.funcValue.IsNativeFunc() && f.callNameWhat == "hook" {
+			if f.closure == nil && f.callNameWhat == originHook {
 				continue
 			}
-			ev.ftransfer, ev.ntransfer = f.ftransfer, f.ntransfer
+			ev.ftransfer, ev.ntransfer = int(f.ftransfer), int(f.ntransfer)
 			ev.native = f.closure == nil
 			break
 		}

@@ -71,7 +71,7 @@ func (vm *VM) ArgCount() int {
 	}
 	frame := &vm.callStack[len(vm.callStack)-1]
 	if frame.argc != UseVMTop {
-		return frame.argc
+		return int(frame.argc)
 	}
 	return vm.top - frame.base - 1
 }

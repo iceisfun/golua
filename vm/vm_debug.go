@@ -123,7 +123,7 @@ func (vm *VM) Traceback(msg string, level int) string {
 			}
 			if nameWhat == "" && frame.callName != "" && !suppressLuaFrameCallName(frame) {
 				name = frame.callName
-				nameWhat = frame.callNameWhat
+				nameWhat = frame.callNameWhat.String()
 			}
 			name = vm.tracebackNativeName(frame, name, nameWhat)
 			switch {
@@ -176,7 +176,7 @@ func (vm *VM) Traceback(msg string, level int) string {
 			// fireHook marks the hook's frame itself (like CIST_HOOKED), so
 			// this also holds once an error from the hook has unwound
 			// fireHook, when the traceback is built in a message handler.
-			if frame.callNameWhat == nwHook && !frame.isTailCall {
+			if frame.callNameWhat == originHook && !frame.isTailCall {
 				name = "?"
 				nameWhat = nwHook
 			} else {
@@ -200,7 +200,7 @@ func (vm *VM) Traceback(msg string, level int) string {
 				// tail-called frame unnamed.
 				if nameWhat == "" && frame.callName != "" && !suppressCallName && !frame.isTailCall {
 					name = frame.callName
-					nameWhat = frame.callNameWhat
+					nameWhat = frame.callNameWhat.String()
 				}
 				if suppressCallName {
 					name = ""
@@ -209,7 +209,7 @@ func (vm *VM) Traceback(msg string, level int) string {
 			}
 			// If no name yet, try reverse lookup in globals for Lua functions
 			if nameWhat == "" && frame.closure != nil {
-				if resolved, ok := vm.lookupNativeFuncName(frame.funcValue); ok {
+				if resolved, ok := vm.lookupNativeFuncName(frame.function()); ok {
 					name = resolved
 				}
 			}
@@ -255,7 +255,7 @@ func (vm *VM) tracebackNativeName(frame *callFrame, name, nameWhat string) strin
 	// A name from the call site, even "?" or "", is used as is: reference
 	// pushfuncname tries the global name only when namewhat is empty.
 	if nameWhat == "" && (name == "" || name == "?") {
-		if resolved, ok := vm.lookupNativeFuncName(frame.funcValue); ok {
+		if resolved, ok := vm.lookupNativeFuncName(frame.function()); ok {
 			return resolved
 		}
 		return name
@@ -476,8 +476,8 @@ func (vm *VM) GetFrameInfo(level int) *FrameInfo {
 	// Transfer info is only observable during hook execution.
 	// Outside hooks, Lua 5.4 reports 0/0 for these fields.
 	if vm.inHook {
-		info.FTransfer = frame.ftransfer
-		info.NTransfer = frame.ntransfer
+		info.FTransfer = int(frame.ftransfer)
+		info.NTransfer = int(frame.ntransfer)
 	}
 
 	if frame.closure == nil {
@@ -494,8 +494,8 @@ func (vm *VM) GetFrameInfo(level int) *FrameInfo {
 		if callerIdx >= 0 {
 			info.Name, info.NameWhat = vm.funcNameFromCall(&stack[callerIdx])
 		}
-		info.ExtraArgs = frame.extraArgs
-		info.Func = frame.funcValue
+		info.ExtraArgs = int(frame.extraArgs)
+		info.Func = frame.function()
 		return info
 	}
 
@@ -508,8 +508,8 @@ func (vm *VM) GetFrameInfo(level int) *FrameInfo {
 	info.NParams = proto.NumParams
 	info.IsVarArg = proto.IsVarArg
 	info.IsTailCall = frame.isTailCall
-	info.ExtraArgs = frame.extraArgs
-	info.Func = frame.funcValue
+	info.ExtraArgs = int(frame.extraArgs)
+	info.Func = frame.function()
 
 	if proto.LineDef == 0 {
 		info.What = "main"
@@ -539,7 +539,7 @@ func (vm *VM) GetFrameInfo(level int) *FrameInfo {
 	// Check this FIRST, before attempting caller-based name resolution.
 	// fireHook marks the hook's own frame, which outlives inHook when the
 	// hook raises an error and a message handler inspects the stack.
-	if frame.callNameWhat == nwHook && !frame.isTailCall {
+	if frame.callNameWhat == originHook && !frame.isTailCall {
 		info.Name = "?"
 		info.NameWhat = nwHook
 	} else if !frame.isTailCall {
@@ -557,7 +557,7 @@ func (vm *VM) GetFrameInfo(level int) *FrameInfo {
 		// matching Lua 5.4 where error-path closes report nil name.
 		if info.NameWhat == "" && frame.callName != "" && !frame.suppressTracebackName {
 			info.Name = frame.callName
-			info.NameWhat = frame.callNameWhat
+			info.NameWhat = frame.callNameWhat.String()
 		}
 	}
 
@@ -682,9 +682,9 @@ func (vm *VM) GetLocal(level, index int) (string, Value, bool) {
 		// C Lua uses ci->top which extends to func+LUA_MINSTACK+1,
 		// so C frames always expose slots beyond argc.  For the top
 		// frame (e.g. yield in a suspended coroutine) use vm.top.
-		limit := frame.base + 1 + frame.argc
+		limit := frame.base + 1 + int(frame.argc)
 		if vm.inHook {
-			limit += frame.ntransfer
+			limit += int(frame.ntransfer)
 		}
 		if idx+1 < len(stack) {
 			if stack[idx+1].base < limit {
@@ -701,18 +701,14 @@ func (vm *VM) GetLocal(level, index int) (string, Value, bool) {
 
 	// Negative index: access varargs
 	if index < 0 {
-		if !frame.isVararg || frame.numVararg == 0 {
+		if len(frame.varargs) == 0 {
 			return "", Nil, false
 		}
 		varIdx := -index - 1 // 0-based vararg index
-		if varIdx >= frame.numVararg {
+		if varIdx >= len(frame.varargs) {
 			return "", Nil, false
 		}
-		val := Nil
-		if frame.varargs != nil && varIdx < len(frame.varargs) {
-			val = frame.varargs[varIdx]
-		}
-		return "(vararg)", val, true
+		return "(vararg)", frame.varargs[varIdx], true
 	}
 
 	proto := frame.closure.Proto
@@ -786,7 +782,7 @@ func (vm *VM) frameStackLimit(stack []callFrame, idx, maxStack int, active bool)
 		// return values are visible on the stack. Extend the limit
 		// to cover them, matching Lua 5.4's L->top during return.
 		if frame.ftransfer > 0 {
-			transferEnd := frame.base + frame.ftransfer - 1 + frame.ntransfer
+			transferEnd := frame.base + int(frame.ftransfer) - 1 + int(frame.ntransfer)
 			if transferEnd > limit {
 				limit = transferEnd
 			}
@@ -863,13 +859,13 @@ func (vm *VM) SetLocal(level, index int, val Value) (string, bool) {
 		// area are accessible. For suspended coroutines, Lua 5.4's db_setlocal
 		// uses the caller's L->top which in practice allows exactly 1 slot
 		// (index 1 is always reachable for C frames).
-		argc := frame.argc
+		argc := int(frame.argc)
 		if argc < 1 {
 			argc = 1 // at least 1 slot accessible (Lua 5.4 uses caller's L->top)
 		}
 		limit := frame.base + 1 + argc
 		if active && vm.inHook {
-			limit += frame.ntransfer
+			limit += int(frame.ntransfer)
 		}
 		if idx+1 < len(stack) {
 			nextBase := stack[idx+1].base
@@ -888,16 +884,14 @@ func (vm *VM) SetLocal(level, index int, val Value) (string, bool) {
 
 	// Negative index: access varargs
 	if index < 0 {
-		if !frame.isVararg || frame.numVararg == 0 {
+		if len(frame.varargs) == 0 {
 			return "", false
 		}
 		varIdx := -index - 1 // 0-based vararg index
-		if varIdx >= frame.numVararg {
+		if varIdx >= len(frame.varargs) {
 			return "", false
 		}
-		if frame.varargs != nil && varIdx < len(frame.varargs) {
-			frame.varargs[varIdx] = val
-		}
+		frame.varargs[varIdx] = val
 		return "(vararg)", true
 	}
 

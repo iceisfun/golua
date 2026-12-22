@@ -29,8 +29,11 @@ type VM struct {
 	callStack []callFrame // Call stack
 	globals   LuaTable    // Global environment (_G)
 
-	// Open upvalues linked list (sorted by stack index, descending)
-	openUpvalues []*Upvalue
+	// Open upvalues, in the order they were captured. openUpvalueEnd is above
+	// every stack index among them, so a function that captured nothing can
+	// return without looking through those of its callers.
+	openUpvalues   []*Upvalue
+	openUpvalueEnd int
 
 	// To-be-closed variables (stack index -> true)
 	tbcVars        []int
@@ -109,15 +112,12 @@ type VM struct {
 	lastHookLine int // Last line reported by line hook (-1 = none)
 	lastHookPC   int // Last pc checked by line hook (for backward jump detection)
 
-	// Pending call name hint for debug.getinfo name inference.
-	// Set before calling vm.call() and consumed by vm.call().
-	pendingCallName              string
-	pendingCallNameWhat          string
-	pendingSuppressTracebackName bool
+	// pending is the hint for the next Lua frame: set before calling
+	// vm.call() and consumed by it.
+	pending callHint
 	// pendingNoHooks makes protectedCall's next native frame fire no call
 	// or return hook; hostProtect sets it for its internal wrapper frame.
-	pendingNoHooks   bool
-	pendingExtraArgs int // Extra args count from __call chains, consumed by vm.call()
+	pendingNoHooks bool
 
 	// Message handler for xpcall: called inside ProtectedCall's recovery
 	// BEFORE the call stack is truncated, so debug.traceback can see
@@ -307,7 +307,7 @@ func (vm *VM) Terminated() bool {
 
 // Sentinel values for callFrame fields.
 const (
-	MultiReturn        = -1  // callFrame.nResults: return all results
+	MultiReturn        = -1  // return all results
 	UseVMTop           = -1  // callFrame.argc: compute arg count from vm.top
 	VarargBufferOffset = 256 // stack gap between MaxStack and vararg storage
 )
@@ -319,25 +319,93 @@ const (
 	stackSafetyMargin = 10  // extra headroom reserved above a call's args for temporaries/metamethods
 )
 
-// callFrame represents a function call on the call stack.
+// callFrame represents a function call on the call stack. One is written per
+// call, so it is kept small: whatever the closure or the prototype already says
+// (the function value, whether the function is vararg) is not repeated here.
 type callFrame struct {
-	closure               *Closure // Function being executed
-	funcValue             Value    // Function value for debug info / native frames
-	pc                    int      // Program counter (next instruction to execute)
-	base                  int      // Base stack index for this frame's registers
-	nResults              int      // Expected number of results (MultiReturn = variable)
-	isVararg              bool     // True if function is vararg
-	varargPos             int      // Stack position where varargs start (legacy, used by debug)
-	numVararg             int      // Number of varargs
-	varargs               []Value  // Vararg values stored off-stack to prevent cross-frame overlap
-	isTailCall            bool     // True if this was a tail call
-	argc                  int      // Argument count for native functions (UseVMTop = use vm.top)
-	callName              string   // Override name for debug.getinfo (e.g., "close" for __close)
-	callNameWhat          string   // Override nameWhat (e.g., nwMetamethod)
+	closure   *Closure       // Lua function being executed; nil for a native frame
+	native    *nativeFuncBox // native function being executed; nil for a Lua frame
+	pc        int            // Program counter (next instruction to execute)
+	base      int            // Base stack index for this frame's registers
+	varargs   []Value        // Vararg values stored off-stack to prevent cross-frame overlap
+	argc      int32          // Argument count for native functions (UseVMTop = use vm.top)
+	ftransfer int32          // First "transfer" index for debug hooks (1-based, 0 = unavailable)
+	ntransfer int32          // Number of transfer values for debug hooks
+
+	isTailCall bool // True if this was a tail call
+	callHint
+}
+
+// enterLua makes f the frame of a call to cl with its registers at base and no
+// extra arguments. It assigns every field, because f may still hold a frame
+// popped earlier; one by one, because a composite literal would be assembled
+// elsewhere and copied.
+func (f *callFrame) enterLua(cl *Closure, base int, hint *callHint) {
+	f.closure = cl
+	f.native = nil
+	f.pc = 0
+	f.base = base
+	f.varargs = nil
+	f.argc = UseVMTop // Lua frames use vm.top for ArgCount
+	f.ftransfer = 1
+	f.ntransfer = int32(cl.Proto.NumParams) // luaD_hookcall counts every parameter slot, nil-filled ones included
+	f.isTailCall = false
+	if *hint == (callHint{}) {
+		f.callHint = callHint{}
+	} else {
+		f.callHint = *hint
+		*hint = callHint{}
+	}
+}
+
+// pushFrame extends the call stack by one frame, whose contents the caller has
+// to assign.
+func (vm *VM) pushFrame() *callFrame {
+	n := len(vm.callStack)
+	if n < cap(vm.callStack) {
+		vm.callStack = vm.callStack[:n+1]
+	} else {
+		vm.callStack = append(vm.callStack, callFrame{})
+	}
+	return &vm.callStack[n]
+}
+
+// callHint is what a call made by the VM itself, rather than by a call
+// instruction, tells the frame it creates.
+type callHint struct {
+	callName              string      // Override name for debug.getinfo (e.g., "close" for __close)
+	extraArgs             int32       // Number of extra arguments added by __call metamethod chains
+	callNameWhat          frameOrigin // Where callName comes from
 	suppressTracebackName bool
-	ftransfer             int // First "transfer" index for debug hooks (1-based, 0 = unavailable)
-	ntransfer             int // Number of transfer values for debug hooks
-	extraArgs             int // Number of extra arguments added by __call metamethod chains
+}
+
+// frameOrigin says which part of the VM called a function that no call
+// instruction names.
+type frameOrigin uint8
+
+const (
+	originCall       frameOrigin = iota // an ordinary call
+	originMetamethod                    // a metamethod event
+	originHook                          // the debug hook
+)
+
+// String returns the origin as debug.getinfo's namewhat.
+func (o frameOrigin) String() string {
+	switch o {
+	case originMetamethod:
+		return nwMetamethod
+	case originHook:
+		return nwHook
+	}
+	return ""
+}
+
+// function returns the function the frame is running.
+func (f *callFrame) function() Value {
+	if f.closure != nil {
+		return NewFunction(f.closure)
+	}
+	return Value{typ: typeNativeFunc, ptr: f.native}
 }
 
 // New creates a new VM with an empty global environment.
@@ -793,14 +861,14 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 		// Push a call frame so Get/Set/ArgCount work correctly
 		// argc stored so ArgCount doesn't depend on vm.top
 		vm.callStack = append(vm.callStack, callFrame{
-			base:                  base,
-			argc:                  len(args),
-			funcValue:             fn,
-			suppressTracebackName: vm.pendingSuppressTracebackName,
-			ftransfer:             1,
-			ntransfer:             len(args),
+			base:      base,
+			argc:      int32(len(args)),
+			native:    fn.ptr.(*nativeFuncBox),
+			ftransfer: 1,
+			ntransfer: int32(len(args)),
+			callHint:  callHint{suppressTracebackName: vm.pending.suppressTracebackName},
 		})
-		vm.pendingSuppressTracebackName = false
+		vm.pending.suppressTracebackName = false
 		noHooks := vm.pendingNoHooks
 		vm.pendingNoHooks = false
 
@@ -837,7 +905,7 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 	}
 
 	if fn.IsFunction() {
-		results, err = vm.call(fn.AsClosure(), args, MultiReturn)
+		results, err = vm.call(fn.AsClosure(), args)
 		return results, err
 	}
 
@@ -894,15 +962,14 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 		}
 
 		vm.callStack = append(vm.callStack, callFrame{
-			base:                  base,
-			argc:                  len(args),
-			funcValue:             fn,
-			suppressTracebackName: vm.pendingSuppressTracebackName,
-			extraArgs:             extraArgs,
-			ftransfer:             1,
-			ntransfer:             len(args),
+			base:      base,
+			argc:      int32(len(args)),
+			native:    fn.ptr.(*nativeFuncBox),
+			ftransfer: 1,
+			ntransfer: int32(len(args)),
+			callHint:  callHint{extraArgs: int32(extraArgs), suppressTracebackName: vm.pending.suppressTracebackName},
 		})
-		vm.pendingSuppressTracebackName = false
+		vm.pending.suppressTracebackName = false
 		vm.top = base + 1 + len(args)
 		vm.fireCallHook()
 		args = vm.nativeHookArgs(base, args)
@@ -921,8 +988,8 @@ func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error)
 	}
 
 	// fn.IsFunction()
-	vm.pendingExtraArgs = extraArgs
-	results, err = vm.call(fn.AsClosure(), args, MultiReturn)
+	vm.pending.extraArgs = int32(extraArgs)
+	results, err = vm.call(fn.AsClosure(), args)
 	return results, err
 }
 
@@ -950,9 +1017,9 @@ func (vm *VM) callUnprotected(fn Value, args []Value) {
 		}
 
 		vm.callStack = append(vm.callStack, callFrame{
-			base:      base,
-			argc:      len(args),
-			funcValue: fn,
+			base:   base,
+			argc:   int32(len(args)),
+			native: fn.ptr.(*nativeFuncBox),
 		})
 		// Advance vm.top past args so metamethod frames don't overlap.
 		vm.top = base + 1 + len(args)
@@ -963,7 +1030,7 @@ func (vm *VM) callUnprotected(fn Value, args []Value) {
 	}
 
 	if fn.IsFunction() {
-		vm.call(fn.AsClosure(), args, 0) //nolint:errcheck
+		vm.call(fn.AsClosure(), args) //nolint:errcheck
 		return
 	}
 
@@ -1012,10 +1079,10 @@ func (vm *VM) callUnprotected(fn Value, args []Value) {
 			vm.stack[i] = Nil
 		}
 		vm.callStack = append(vm.callStack, callFrame{
-			base:      base,
-			argc:      len(args),
-			funcValue: fn,
-			extraArgs: extraArgs,
+			base:     base,
+			argc:     int32(len(args)),
+			native:   fn.ptr.(*nativeFuncBox),
+			callHint: callHint{extraArgs: int32(extraArgs)},
 		})
 		vm.top = base + 1 + len(args)
 		nf(vm)
@@ -1024,8 +1091,8 @@ func (vm *VM) callUnprotected(fn Value, args []Value) {
 		return
 	}
 
-	vm.pendingExtraArgs = extraArgs
-	vm.call(fn.AsClosure(), args, 0) //nolint:errcheck
+	vm.pending.extraArgs = int32(extraArgs)
+	vm.call(fn.AsClosure(), args) //nolint:errcheck
 }
 
 // NewCoroutineVM creates a new VM for running a coroutine. The child VM shares
@@ -1490,11 +1557,11 @@ func (vm *VM) callMetamethodN(name string, fn Value, args []Value, nResults int)
 	defer func() { vm.metaCallDepth-- }()
 
 	if fn.IsFunction() {
-		vm.pendingCallName = name
-		vm.pendingCallNameWhat = nwMetamethod
+		vm.pending.callName = name
+		vm.pending.callNameWhat = originMetamethod
 		// Some __close contexts should retain getinfo() naming but suppress the
 		// synthetic "in metamethod 'close'" label in traceback output.
-		results, err := vm.call(fn.AsClosure(), args, nResults)
+		results, err := vm.call(fn.AsClosure(), args)
 		if err != nil {
 			return Nil, err
 		}
@@ -1517,14 +1584,12 @@ func (vm *VM) callMetamethodN(name string, fn Value, args []Value, nResults int)
 		}
 
 		nativeFrame := callFrame{
-			base:                  nativeBase,
-			argc:                  nargs,
-			funcValue:             fn,
-			callName:              name,
-			callNameWhat:          nwMetamethod,
-			suppressTracebackName: vm.pendingSuppressTracebackName,
+			base:     nativeBase,
+			argc:     int32(nargs),
+			native:   fn.ptr.(*nativeFuncBox),
+			callHint: callHint{callName: name, callNameWhat: originMetamethod, suppressTracebackName: vm.pending.suppressTracebackName},
 		}
-		vm.pendingSuppressTracebackName = false
+		vm.pending.suppressTracebackName = false
 		vm.callStack = append(vm.callStack, nativeFrame)
 		vm.top = nativeBase + 1 + nargs
 
@@ -1573,10 +1638,10 @@ func (vm *VM) callValue(name string, fn Value, args []Value) (Value, error) {
 		args = newArgs
 
 		if mm.IsFunction() {
-			vm.pendingCallName = name
-			vm.pendingCallNameWhat = nwMetamethod
-			vm.pendingExtraArgs = depth
-			results, err := vm.call(mm.AsClosure(), args, 1)
+			vm.pending.callName = name
+			vm.pending.callNameWhat = originMetamethod
+			vm.pending.extraArgs = int32(depth)
+			results, err := vm.call(mm.AsClosure(), args)
 			if err != nil {
 				return Nil, err
 			}
@@ -1594,12 +1659,10 @@ func (vm *VM) callValue(name string, fn Value, args []Value) (Value, error) {
 				vm.stack[nativeBase+1+i] = a
 			}
 			nativeFrame := callFrame{
-				base:         nativeBase,
-				argc:         len(args),
-				funcValue:    mm,
-				callName:     name,
-				callNameWhat: nwMetamethod,
-				extraArgs:    depth,
+				base:     nativeBase,
+				argc:     int32(len(args)),
+				native:   mm.ptr.(*nativeFuncBox),
+				callHint: callHint{extraArgs: int32(depth), callName: name, callNameWhat: originMetamethod},
 			}
 			vm.callStack = append(vm.callStack, nativeFrame)
 			vm.top = nativeBase + 1 + len(args)
