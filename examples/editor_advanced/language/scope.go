@@ -50,7 +50,7 @@ type Scope struct {
 	Children []*Scope
 	Symbols  []*Symbol
 	StartPos token.Pos
-	EndLine  int // estimated end line via watermark tracking
+	EndLine  int // last line, from the AST node's End() span
 }
 
 // SymbolTable is the result of scope analysis.
@@ -406,6 +406,14 @@ func (a *analyzer) addParams(scope *Scope, fe *ast.FuncExpr) {
 			Pos:  p.Pos(),
 		})
 	}
+	// Lua 5.5 named vararg: function f(... args).
+	if fe.VarArgName != "" {
+		scope.Symbols = append(scope.Symbols, &Symbol{
+			Name: fe.VarArgName,
+			Kind: KindParam,
+			Pos:  fe.Pos(),
+		})
+	}
 }
 
 func (a *analyzer) isLocal(name string, scope *Scope) bool {
@@ -428,7 +436,7 @@ func funcParams(fe *ast.FuncExpr) string {
 		parts = append(parts, p.Name)
 	}
 	if fe.VarArg {
-		parts = append(parts, "...")
+		parts = append(parts, strings.TrimSpace("... "+fe.VarArgName))
 	}
 	return strings.Join(parts, ", ")
 }

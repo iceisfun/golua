@@ -96,3 +96,19 @@ print(secret)
 		t.Errorf("'secret' must not leak out of the do-block; got %v", outside)
 	}
 }
+
+func TestScopeNamedVarargIsParameter(t *testing.T) {
+	src := `local function f(a, ... rest)
+    return rest.n
+end
+print(rest)
+`
+	inside := visibleNames(t, src, 2, 12)
+	if k, ok := inside["rest"]; !ok || k != KindParam {
+		t.Errorf("named vararg 'rest' should be visible inside the body; got %v", inside)
+	}
+	outside := visibleNames(t, src, 4, 1)
+	if _, ok := outside["rest"]; ok {
+		t.Errorf("named vararg 'rest' must not leak out of the function; got %v", outside)
+	}
+}
