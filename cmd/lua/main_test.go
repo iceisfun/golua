@@ -246,3 +246,27 @@ func TestRunCLI_DoubleDashStopsOptionParsing(t *testing.T) {
 		t.Fatalf("expected empty stderr, got: %q", stderr.String())
 	}
 }
+
+// TestRunCLI_ExitInErrorTostring checks that os.exit called while an uncaught
+// error object is being formatted ends the run with its status, silently, as in
+// lua.c, whichever part of the command line raised the error.
+func TestRunCLI_ExitInErrorTostring(t *testing.T) {
+	t.Setenv("LUA_INIT_5_4", "")
+	const raise = `error(setmetatable({}, {__tostring = function() os.exit(7) end}))`
+	const nested = `error(setmetatable({}, {__tostring = function() ` + raise + ` end}))`
+	dir := t.TempDir()
+	check := func(t *testing.T, args ...string) {
+		t.Helper()
+		var stderr bytes.Buffer
+		if code := runCLI(append([]string{"lua"}, args...), &stderr); code != 7 || stderr.Len() != 0 {
+			t.Errorf("exit status %d, stderr %q; want 7 and no output", code, stderr.String())
+		}
+	}
+	t.Run("script", func(t *testing.T) { check(t, writeTempLua(t, dir, "exit.lua", raise)) })
+	t.Run("error in __tostring", func(t *testing.T) { check(t, writeTempLua(t, dir, "nested.lua", nested)) })
+	t.Run("-e", func(t *testing.T) { check(t, "-e", raise) })
+	t.Run("LUA_INIT", func(t *testing.T) {
+		t.Setenv("LUA_INIT_5_4", raise)
+		check(t, "-e", "local x = 1")
+	})
+}

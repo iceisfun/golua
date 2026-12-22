@@ -217,8 +217,11 @@ done:
 		}
 		exitCode, exited, err = runProto(v, initProto)
 		if err != nil {
-			reportLuaError(v, err, progName, stderr)
+			code, exited := reportUncaught(v, err, progName, stderr)
 			v.Close(context.Background())
+			if exited {
+				return code
+			}
 			return 1
 		}
 		if exited {
@@ -244,7 +247,9 @@ done:
 		//   2. If error has __tostring returning string, use it (no traceback)
 		//   3. If __tostring errors, that error propagates (shown recursively)
 		//   4. Otherwise "(error object is a TYPE value)" with traceback
-		reportLuaError(v, err, progName, stderr)
+		if code, exited := reportUncaught(v, err, progName, stderr); exited {
+			return code
+		}
 		return 1
 	}
 
@@ -252,6 +257,17 @@ done:
 		return exitCode
 	}
 	return 0
+}
+
+// reportUncaught prints err with reportLuaError. A __tostring metamethod called
+// for the message may end the script with os.exit instead: exited reports that,
+// and exitCode is then its status.
+func reportUncaught(v *vm.VM, err error, progName string, w io.Writer) (exitCode int, exited bool) {
+	exitCode, exited, _ = guardExit(func() error {
+		reportLuaError(v, err, progName, w)
+		return nil
+	})
+	return exitCode, exited
 }
 
 // reportLuaError formats and prints a Lua error matching lua.c's msghandler+report.
@@ -383,6 +399,14 @@ func runProto(v *vm.VM, proto *compiler.Proto) (int, bool, error) {
 }
 
 func runProtoArgs(v *vm.VM, proto *compiler.Proto, args []vm.Value) (exitCode int, exited bool, err error) {
+	return guardExit(func() error {
+		_, err := v.RunArgs(proto, args)
+		return err
+	})
+}
+
+// guardExit runs f, recovering the os.exit sentinel.
+func guardExit(f func() error) (exitCode int, exited bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			if exitErr, ok := r.(*vm.LuaExitError); ok {
@@ -394,6 +418,6 @@ func runProtoArgs(v *vm.VM, proto *compiler.Proto, args []vm.Value) (exitCode in
 			panic(r)
 		}
 	}()
-	_, err = v.RunArgs(proto, args)
+	err = f()
 	return exitCode, exited, err
 }
