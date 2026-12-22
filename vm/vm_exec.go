@@ -2294,23 +2294,31 @@ mainLoop:
 					vm.stack[nativeBase+2] = ctrl
 
 					// Push temporary call frame for native function
-					nativeFrame := callFrame{
-						base:   nativeBase,
-						argc:   2, // iterator always called with (state, ctrl)
-						native: fn.ptr.(*nativeFuncBox),
-					}
-					vm.callStack = append(vm.callStack, nativeFrame)
+					// (the iterator is always called with state and ctrl)
+					box := fn.ptr.(*nativeFuncBox)
+					nativeFrame := vm.pushFrame()
+					nativeFrame.enterNative(box, nativeBase, 2, callHint{})
+					nativeFrame.ftransfer, nativeFrame.ntransfer = 0, 0
 
 					oldTop := vm.top
 					vm.top = nativeBase + 3
 
-					nResults := fn.AsNativeFunc()(vm)
-					results = make([]Value, nResults)
-					copy(results, vm.stack[nativeBase:nativeBase+nResults])
+					nResults := box.fn(vm)
 
 					// Pop native frame and restore top
 					vm.callStack = vm.callStack[:len(vm.callStack)-1]
 					vm.top = oldTop
+
+					// The iterator may have grown the stack and the call stack.
+					frame = &vm.callStack[len(vm.callStack)-1]
+					// Move the results down onto the loop variables at R[A+3].
+					vars := vm.stack[nativeBase-1 : nativeBase-1+c]
+					n := copy(vars, vm.stack[nativeBase:nativeBase+nResults])
+					for i := n; i < c; i++ {
+						vars[i] = Nil
+					}
+					vm.tforCallReturned(frame)
+					break
 				} else if callMM := vm.getMetafield(fn, MetaCall); !callMM.IsNil() {
 					// Any value with a __call metamethod (table, userdata, or a
 					// type metatable for strings, numbers, threads, ...) is a
@@ -2801,15 +2809,7 @@ dispatch:
 		// the new Lua frame won't overlap with the caller's register space.
 		// ArgCount uses the stored argc instead of computing from vm.top.
 		nativeBase := frame.base + a
-		nativeFrame := callFrame{
-			base:      nativeBase,
-			argc:      int32(len(args)),
-			native:    fn.ptr.(*nativeFuncBox),
-			ftransfer: 1,                // args start at getlocal index 1 (base+1 = first arg)
-			ntransfer: int32(len(args)), // number of arguments
-			callHint:  callHint{extraArgs: int32(extraArgs)},
-		}
-		vm.callStack = append(vm.callStack, nativeFrame)
+		vm.pushFrame().enterNative(fn.ptr.(*nativeFuncBox), nativeBase, len(args), callHint{extraArgs: int32(extraArgs)})
 
 		// Clear slots beyond the arguments to prevent stale data from affecting
 		// optional argument checks (e.g., if !v.Get(3).IsNil())
@@ -2873,8 +2873,9 @@ dispatch:
 			}
 			// Clear dead registers above the result area so Go's GC does not
 			// retain values referenced only by stale temporaries.
-			for i := frame.base + a + nWanted; i < frameTop && i < len(vm.stack); i++ {
-				vm.stack[i] = Nil
+			dead := vm.stack[:min(frameTop, len(vm.stack))]
+			for i := frame.base + a + nWanted; i < len(dead); i++ {
+				dead[i] = Value{}
 			}
 			return nil
 		}

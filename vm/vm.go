@@ -358,6 +358,20 @@ func (f *callFrame) enterLua(cl *Closure, base int, hint *callHint) {
 	}
 }
 
+// enterNative is enterLua for a native function called with argc arguments.
+func (f *callFrame) enterNative(fn *nativeFuncBox, base, argc int, hint callHint) {
+	f.closure = nil
+	f.native = fn
+	f.pc = 0
+	f.base = base
+	f.varargs = nil
+	f.argc = int32(argc)
+	f.ftransfer = 1 // args start at getlocal index 1 (base+1 = first arg)
+	f.ntransfer = int32(argc)
+	f.isTailCall = false
+	f.callHint = hint
+}
+
 // pushFrame extends the call stack by one frame, whose contents the caller has
 // to assign.
 func (vm *VM) pushFrame() *callFrame {
