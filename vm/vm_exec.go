@@ -1743,30 +1743,10 @@ mainLoop:
 						results = vm.retBuf[:nResults]
 					}
 					if hooked {
-						nfr := &vm.callStack[len(vm.callStack)-1]
 						if savedArgs == nil {
 							savedArgs = args
 						}
-						// Lay the frame out as [args..., results...] so the
-						// return hook's debug.getlocal sees both, as it does
-						// for a non-tail native call.
-						copy(vm.stack[nativeBase+1:nativeBase+1+nfr.argc], savedArgs)
-						retStart := nativeBase + 1 + nfr.argc
-						retEnd := retStart + nResults
-						// The frame was only grown for the arguments, so a
-						// native returning more values than that needs room
-						// for them before the hook can see the whole list.
-						vm.ensureStack(retEnd)
-						copy(vm.stack[retStart:retEnd], results)
-						vm.top = retEnd
-						if nResults > 0 {
-							nfr.ftransfer = 1 + nfr.argc
-							nfr.ntransfer = nResults
-						} else {
-							nfr.ftransfer = 0
-							nfr.ntransfer = 0
-						}
-						vm.fireReturnHook()
+						vm.fireNativeReturnHook(savedArgs, results)
 					}
 					vm.callStack = vm.callStack[:len(vm.callStack)-1]
 					vm.top = savedTop
@@ -2764,42 +2744,22 @@ dispatch:
 		}
 
 		// Slow path — debug hooks are active. Copy the results into a heap
-		// buffer so the relocation below (which rewrites the stack so the
-		// return hook sees [args..., results...]) does not lose them. The
+		// buffer, because the return hook gets a stack laid out as
+		// [args..., results...], which overwrites them. The
 		// allocation is acceptable here: this path only runs under an active
 		// debug hook.
 		results = make([]Value, nResults)
 		copy(results, vm.stack[nativeBase:nativeBase+nResults])
 
-		nf := &vm.callStack[len(vm.callStack)-1]
 		if savedArgs == nil {
 			// No hooks at entry → fireCallHook did nothing → args slice
 			// still matches the pre-call stack state.
 			savedArgs = args
 		}
-		// Restore arguments and place return values after them so the
-		// return hook sees [args..., results...] via getlocal, matching
-		// Lua 5.4 semantics.
-		copy(vm.stack[nativeBase+1:nativeBase+1+nf.argc], savedArgs)
-		retStart := nativeBase + 1 + nf.argc
-		retEnd := retStart + nResults
-		if retEnd > len(vm.stack) {
-			retEnd = len(vm.stack)
-		}
-		for i := 0; i < retEnd-retStart; i++ {
-			vm.stack[retStart+i] = results[i]
-		}
-		vm.top = retEnd
-		if nResults > 0 {
-			nf.ftransfer = 1 + nf.argc
-			nf.ntransfer = nResults
-		} else {
-			nf.ftransfer = 0
-			nf.ntransfer = 0
-		}
 
-		// Fire return hook for native function before popping its frame
-		vm.fireReturnHook()
+		// Fire return hook for native function before popping its frame. The
+		// hook sees [args..., results...] and may change the results.
+		vm.fireNativeReturnHook(savedArgs, results)
 		vm.top = savedTop
 
 		// Pop the native frame
