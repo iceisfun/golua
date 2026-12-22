@@ -3,6 +3,7 @@ package stdlib
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/iceisfun/golua/v2/vm"
@@ -50,14 +51,32 @@ type processHandle struct {
 	stdinOk  bool
 	stdoutOk bool
 	stderrOk bool
+	cancel   context.CancelFunc // releases the timeout timer, killing a live process
 }
 
-func makeProcessHandle(v *vm.VM, proc vm.LuaProcess, opts vm.ProcessOptions) vm.Value {
+// completed releases the process's timeout, if any. It must only be called once
+// the process has completed.
+func (ph *processHandle) completed() {
+	if ph.cancel != nil {
+		ph.cancel()
+	}
+}
+
+func makeProcessHandle(v *vm.VM, proc vm.LuaProcess, opts vm.ProcessOptions, cancel context.CancelFunc) vm.Value {
 	ph := &processHandle{
 		proc:     proc,
 		stdinOk:  opts.Stdin,
 		stdoutOk: opts.Stdout,
 		stderrOk: opts.Stderr,
+		cancel:   cancel,
+	}
+	if p, ok := proc.(vm.LuaProcessLifecycle); ok {
+		if cancel != nil {
+			go func() {
+				<-p.Done()
+				cancel()
+			}()
+		}
 	}
 	return vm.NewUserdataValueUV(ph, getExecState(v).meta, 0)
 }
@@ -152,7 +171,7 @@ func applyExecOpts(optsTable vm.LuaTable, opts *vm.ProcessOptions) execOpts {
 	timeoutVal := optsTable.Get(vm.NewString("timeout"))
 	if !timeoutVal.IsNil() {
 		if ms, ok := timeoutVal.ToInt(); ok && ms > 0 {
-			extra.timeout = time.Duration(ms) * time.Millisecond
+			extra.timeout = time.Duration(min(ms, math.MaxInt64/int64(time.Millisecond))) * time.Millisecond
 		}
 	}
 
@@ -237,19 +256,23 @@ func makeExecSpawn(luaVM *vm.VM, provider vm.LuaProcessProvider) vm.NativeFunc {
 		if opts.MergeStderr {
 			opts.Stderr = false
 		}
+		var cancel context.CancelFunc
 		if extra.timeout > 0 {
 			// For spawn, the timeout context auto-kills the process
-			// when it expires (via exec.CommandContext).
-			var cancel context.CancelFunc
+			// when it expires (via exec.CommandContext). The process outlives
+			// this call, so the context must too: it is cancelled when the
+			// process completes.
 			ctx, cancel = context.WithTimeout(ctx, extra.timeout)
-			defer cancel()
 		}
 		proc, err := provider.Spawn(ctx, cmd, args, opts)
 		if err != nil {
+			if cancel != nil {
+				cancel()
+			}
 			panic(fmt.Sprintf("exec.spawn: %s", err.Error()))
 		}
 
-		v.Set(0, makeProcessHandle(v, proc, opts))
+		v.Set(0, makeProcessHandle(v, proc, opts, cancel))
 		return 1
 	}
 }
@@ -384,6 +407,7 @@ func processWait(v *vm.VM) int {
 			v.Set(1, vm.False)
 			return 2
 		}
+		ph.completed()
 		ph.waited = true
 		ph.result = result
 		v.Set(0, makeResultTable(result))
@@ -392,6 +416,7 @@ func processWait(v *vm.VM) int {
 	}
 
 	result := ph.proc.Wait()
+	ph.completed()
 	ph.waited = true
 	ph.result = result
 	v.Set(0, makeResultTable(result))
@@ -401,7 +426,11 @@ func processWait(v *vm.VM) int {
 // p:is_complete() -> boolean
 func processIsComplete(v *vm.VM) int {
 	ph := getProcessHandle(v, v.Get(1), "process:is_complete")
-	v.Set(0, vm.NewBool(ph.proc.IsComplete()))
+	done := ph.proc.IsComplete()
+	if done {
+		ph.completed()
+	}
+	v.Set(0, vm.NewBool(done))
 	return 1
 }
 
@@ -423,6 +452,7 @@ func processExitCode(v *vm.VM) int {
 	}
 	if !ph.waited {
 		result := ph.proc.Wait()
+		ph.completed()
 		ph.waited = true
 		ph.result = result
 	}

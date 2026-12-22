@@ -71,6 +71,27 @@ func expectProcessLua(t *testing.T, src, want string) {
 	}
 }
 
+func TestSpawnTimeoutLetsProcessFinish(t *testing.T) {
+	expectProcessLua(t, `
+		local p = exec.spawn("sh", "-c", "sleep 0.2; echo hello", {timeout = 10000})
+		local line = p:readline()
+		local r = p:wait()
+		return line, r.success, r.code`, "hello true 0")
+	expectProcessLua(t, `
+		local p = exec.spawn("sh", "-c", "sleep 0.1; echo hello", {timeout = math.maxinteger})
+		return p:readline(), p:wait().code`, "hello 0")
+}
+
+func TestSpawnTimeoutKillsProcess(t *testing.T) {
+	start := time.Now()
+	expectProcessLua(t, `
+		local r = exec.spawn("sh", "-c", "sleep 15; echo late", {timeout = 200}):wait()
+		return r.success, r.signal`, "false 9")
+	if d := time.Since(start); d < 200*time.Millisecond || d > 10*time.Second {
+		t.Errorf("killed after %v", d)
+	}
+}
+
 // Closing a popen handle closes the pipe before waiting, so it neither waits
 // for a command that writes forever nor for processes the command left behind.
 func TestPopenCloseClosesPipeFirst(t *testing.T) {

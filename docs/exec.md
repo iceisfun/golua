@@ -208,6 +208,8 @@ local p = exec.spawn("long_task", {timeout = 10000})
 local result = p:wait()  -- returns when done or killed by timeout
 ```
 
+The timeout keeps running whether or not the script waits for the process.
+
 ### Combining options
 
 ```lua
