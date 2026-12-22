@@ -167,3 +167,35 @@ func (vm *VM) runtimeErrorForNumber(reg int) error {
 	}
 	return vm.runtimeError("number has no integer representation")
 }
+
+// passesProtection reports whether a recovered panic must be re-raised
+// unchanged instead of being turned into a Lua error. Every recover that runs
+// between Lua code and the host (or the coroutine runner) has to ask it first:
+//
+//   - LuaExitError: os.exit ends the script, whatever it is called from.
+//   - anything raised once coroutine.close has finished closing this
+//     coroutine: its suspended frames are only unwinding.
+func (vm *VM) passesProtection(r interface{}) bool {
+	if vm.coroutineClosed {
+		return true
+	}
+	_, isExit := r.(*LuaExitError)
+	return isExit
+}
+
+// panicErrorValue returns the Lua error object for a recovered panic value.
+func panicErrorValue(r interface{}) Value {
+	if le, ok := r.(*LuaError); ok {
+		return le.Value
+	}
+	return NewString(fmt.Sprintf("%v", r))
+}
+
+// panicError returns a recovered panic value as a Go error, preserving a
+// *LuaError so the original Lua error object survives.
+func panicError(r interface{}) error {
+	if le, ok := r.(*LuaError); ok {
+		return le
+	}
+	return fmt.Errorf("%v", r)
+}

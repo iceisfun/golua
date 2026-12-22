@@ -684,7 +684,7 @@ func coYield(v *vm.VM) int {
 	args, ok := <-resumeCh
 	if !ok {
 		// Channel closed by coClose — close TBC vars, then terminate.
-		// Set closingCoroutine so __close errors propagate through any
+		// EnterClosingCoroutine makes a __close error propagate through any
 		// pcall/xpcall boundaries in the coroutine's call stack.
 		v.EnterClosingCoroutine()
 		v.CloseAllTBC()
@@ -1134,6 +1134,11 @@ func coClose(v *vm.VM) int {
 	co.mu.Unlock()
 	if coVM != nil {
 		coVM.ClearCallStack()
+	}
+	// A __close handler called os.exit: carry the exit on to this goroutine,
+	// as coResume does.
+	if exitErr, ok := coErr.(*vm.LuaExitError); ok {
+		panic(exitErr)
 	}
 	if coErr != nil {
 		v.Set(0, vm.False)
