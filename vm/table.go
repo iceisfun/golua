@@ -12,6 +12,12 @@ import (
 // sequential integer keys 1..n) and a hash part (for all other keys).
 // The keys slice maintains insertion order so that next() is deterministic.
 //
+// Create tables with NewEmptyTable or NewTableWithSize, not with a Table
+// literal or variable. Go places a package-level `var t = &vm.Table{}` in
+// static data instead of on the heap, and with Go 1.24 the process aborts, with
+// an error that cannot be recovered, when a script uses such a table as a key
+// or value of a weak table or makes it weak.
+//
 // Nil-value invariant: Get, GetInt, and GetString always return a valid Value.
 // They never return raw Go nil. Missing keys and deleted keys both return the
 // canonical Nil value (Value{typ: typeNil}). Since Value is a struct (not a

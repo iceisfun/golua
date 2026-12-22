@@ -14,8 +14,8 @@ type LuaExitHandler interface {
 }
 
 // LuaExitError is a sentinel error used by DefaultExitHandler to stop VM
-// execution. It is recognized by ProtectedCall and propagated without
-// being caught by pcall/xpcall.
+// execution. It is raised as a panic that neither pcall/xpcall nor Run and
+// ProtectedCall catch, so the host must recover it around those calls.
 type LuaExitError struct {
 	Code int
 }

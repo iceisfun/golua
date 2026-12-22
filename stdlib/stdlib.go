@@ -2,7 +2,8 @@
 //
 // Call [Open] to register all standard library functions in a VM. The
 // following modules are always registered: basic functions (print, assert,
-// type, etc.), string, math, table, coroutine, load, bit32, and utf8.
+// type, etc.), string, math, table, coroutine, load, bit32, utf8, glob, and
+// package with require.
 //
 // Conditional modules require a provider to be set on the VM before calling
 // Open:
@@ -12,6 +13,11 @@
 //   - chan: requires [vm.LuaChanProvider] (e.g. [vm.DefaultChanProvider])
 //   - time: requires [vm.LuaTimeProvider] (e.g. [vm.DefaultTimeProvider])
 //   - exec: requires [vm.LuaProcessProvider] (e.g. [vm.DefaultProcessProvider])
+//   - io.popen: requires both of the providers for io and exec
+//   - os.execute, os.exit: require [vm.LuaExecProvider] and [vm.LuaExitHandler]
+//     besides the provider for os
+//   - dofile, loadfile, and require of Lua files: require [vm.LuaCodeProvider]
+//     (e.g. [vm.DirCodeProvider])
 //   - package.loadlib: requires [vm.LuaLoadLibProvider] (host-defined native module hook)
 //
 // GoLua extensions beyond Lua 5.4: bit32 (from Lua 5.2), chan (Go channels),
@@ -29,7 +35,9 @@
 //   - panic(err.Error()) = re-raises errors from nested ProtectedCalls
 //
 // These panics are intentional and always caught. They never escape to the
-// Go caller.
+// Go caller. The exception is [vm.LuaExitError], with which
+// [vm.DefaultExitHandler] implements os.exit: it passes through every Lua and Go
+// call boundary, and the host recovers it.
 //
 // Lua 5.4 Reference: §6 (standard libraries).
 package stdlib

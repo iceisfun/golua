@@ -35,7 +35,8 @@ func NewFilteredOsProvider(filter func(string) bool) *DefaultOsProvider {
 	}
 }
 
-// Clock returns CPU time in seconds since the VM started.
+// Clock returns the time in seconds since the provider was created. It is
+// elapsed time, not the CPU time of C's clock.
 func (p *DefaultOsProvider) Clock(ctx context.Context) float64 {
 	return time.Since(p.startTime).Seconds()
 }

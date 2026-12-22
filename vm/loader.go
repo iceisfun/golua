@@ -38,7 +38,7 @@ type LuaCodeProvider interface {
 	//   Optional context about *who* is asking (script name, VM id, etc)
 	//
 	// Returns:
-	//   - source code (text only)
+	//   - source code, or a binary chunk from string.dump or luac 5.4
 	//   - a display name for stack traces / debug
 	//   - error if not permitted or not found
 	//
