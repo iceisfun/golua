@@ -450,20 +450,16 @@ func (c *compiler) compileForNumStmt(s *ast.ForNumStmt) {
 	// Add internal for loop variables as hidden locals to protect their registers
 	// This ensures freeReg won't be reset below base+4 during the loop body
 	fs.checkVarLimitAt(4, line, "for")
-	fs.locals = append(fs.locals,
-		localVar{name: forStateVarName, reg: base, startPC: fs.pc()},
-		localVar{name: forStateVarName, reg: base + 1, startPC: fs.pc()},
-		localVar{name: forStateVarName, reg: base + 2, startPC: fs.pc()},
-	)
-	fs.nActVar += 3
+	fs.addLocal(localVar{name: forStateVarName, reg: base, startPC: fs.pc()})
+	fs.addLocal(localVar{name: forStateVarName, reg: base + 1, startPC: fs.pc()})
+	fs.addLocal(localVar{name: forStateVarName, reg: base + 2, startPC: fs.pc()})
 
 	// Add the loop variable as a local
-	fs.locals = append(fs.locals, localVar{
+	fs.addLocal(localVar{
 		name:    s.Name.Name,
 		reg:     base + 3,
 		startPC: fs.pc(),
 	})
-	fs.nActVar++
 	// The 3 for-state slots and the loop variable stay live across a
 	// body-end label (see scopeInfo.headerLocals).
 	fs.scopes[len(fs.scopes)-1].headerLocals = 4
@@ -587,13 +583,10 @@ func (c *compiler) compileForInStmt(s *ast.ForInStmt) {
 	// variable name at the TBC instruction's PC.
 	localStartPC := fs.pc()
 	fs.checkVarLimitAt(4+len(s.Names), line, "in")
-	fs.locals = append(fs.locals,
-		localVar{name: forStateVarName, reg: base, startPC: localStartPC},
-		localVar{name: forStateVarName, reg: base + 1, startPC: localStartPC},
-		localVar{name: forStateVarName, reg: base + 2, startPC: localStartPC},
-		localVar{name: forStateVarName, reg: base + 3, startPC: localStartPC, attrib: attribClose},
-	)
-	fs.nActVar += 4
+	fs.addLocal(localVar{name: forStateVarName, reg: base, startPC: localStartPC})
+	fs.addLocal(localVar{name: forStateVarName, reg: base + 1, startPC: localStartPC})
+	fs.addLocal(localVar{name: forStateVarName, reg: base + 2, startPC: localStartPC})
+	fs.addLocal(localVar{name: forStateVarName, reg: base + 3, startPC: localStartPC, attrib: attribClose})
 
 	// Mark base+3 as to-be-closed (the 4th return from iterator factory)
 	fs.emit(ABC(OP_TBC, base+3, 0, 0, 0), line)
@@ -614,12 +607,11 @@ func (c *compiler) compileForInStmt(s *ast.ForInStmt) {
 		if fs.freeReg > fs.maxReg {
 			fs.maxReg = fs.freeReg
 		}
-		fs.locals = append(fs.locals, localVar{
+		fs.addLocal(localVar{
 			name:    name.Name,
 			reg:     reg,
 			startPC: fs.pc(),
 		})
-		fs.nActVar++
 	}
 	fs.checkRegLimit()
 	// The 4 for-state slots and the loop variables stay live across a

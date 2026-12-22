@@ -476,7 +476,7 @@ func (c *compiler) compileLocalStmtWithNext(s *ast.LocalStmt, nextLine int, next
 		if isInlined {
 			reg = -1
 		}
-		fs.locals = append(fs.locals, localVar{
+		fs.addLocal(localVar{
 			name:      name.Name,
 			reg:       reg,
 			startPC:   -1,
@@ -484,7 +484,6 @@ func (c *compiler) compileLocalStmtWithNext(s *ast.LocalStmt, nextLine int, next
 			inlined:   isInlined,
 			inlineVal: inlineValIf(isInlined, inlineVal),
 		})
-		fs.nActVar++
 	}
 
 	// Activate all locals at the current PC
@@ -1330,12 +1329,11 @@ func (c *compiler) compileLocalFuncStmt(s *ast.LocalFuncStmt) {
 	fs.checkVarLimitAt(1, line, "(")
 	localIdx := len(fs.locals)
 	reg := fs.freeReg
-	fs.locals = append(fs.locals, localVar{
+	fs.addLocal(localVar{
 		name:    s.Name.Name,
 		reg:     reg,
 		startPC: fs.pc(),
 	})
-	fs.nActVar++
 	fs.freeReg++
 	if fs.freeReg > fs.maxReg {
 		fs.maxReg = fs.freeReg
@@ -1433,12 +1431,11 @@ func (c *compiler) compileFunc(fe *ast.FuncExpr, line int) int {
 	// match Lua 5.4 which checks after consuming the closing parenthesis.
 	for _, param := range fe.Params {
 		reg := fs.freeReg
-		fs.locals = append(fs.locals, localVar{
+		fs.addLocal(localVar{
 			name:    param.Name,
 			reg:     reg,
 			startPC: 0,
 		})
-		fs.nActVar++
 		fs.freeReg++
 		if fs.freeReg > fs.maxReg {
 			fs.maxReg = fs.freeReg

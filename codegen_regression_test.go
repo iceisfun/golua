@@ -322,13 +322,64 @@ print(f(1)())`, "5"},
 	}
 }
 
-// compileSource parses and compiles src and returns the compile error.
+// compileSource parses and compiles src and returns the error of either step.
 func compileSource(t *testing.T, src string) error {
 	t.Helper()
 	block, err := parser.Parse("test", src)
 	if err != nil {
-		t.Fatalf("parse error: %v", err)
+		return err
 	}
 	_, err = compiler.Compile("test", block)
 	return err
+}
+
+// Inlined <const> locals have no register, so they must not raise the register
+// level expressions start from. They do count toward the limit of 200 locals,
+// as in reference Lua 5.4.
+func TestInlinedConstsUseNoRegisters(t *testing.T) {
+	decls := func(consts, locals int) string {
+		var sb strings.Builder
+		for i := 1; i <= consts; i++ {
+			fmt.Fprintf(&sb, "local K%d <const> = %d\n", i, i)
+		}
+		for i := 1; i <= locals; i++ {
+			fmt.Fprintf(&sb, "local L%d = %d\n", i, i)
+		}
+		return sb.String()
+	}
+	nest := func(open, leaf, end string, n int) string {
+		return strings.Repeat(open, n) + leaf + strings.Repeat(end, n)
+	}
+	for _, tc := range []struct {
+		name           string
+		consts, locals int
+		tail, want     string
+	}{
+		{"nested index", 198, 0, "local T = {a = 'a'} print((" + nest("T[", "'a'", "] and 'a'", 150) + "))", "a"},
+		{"nested constructor", 199, 0, "print((" + nest("{", "1", "} and 1", 190) + "))", "1"},
+		{"arithmetic", 199, 0, "local x = 2 if x*x == x+x then print('yes') end", "yes"},
+		{"arithmetic with locals", 139, 61, "if L2*L2 == L2+L2 then print(L2*L2 + L3) end", "7"},
+		{"other operators", 199, 0, `
+local x = {a = {b = 3}}
+x = x.a
+x = x["b"] and x.b + 1 or x
+x = (x * x) + x
+print(x, x .. x, -x)`, "20\t2020\t-20"},
+	} {
+		src := decls(tc.consts, tc.locals) + tc.tail
+		if err := compileSource(t, src); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if got := runLuaCapture(t, src); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	for _, tail := range []string{"local x", "local function x() end", "for i = 1, 2 do end", "for k in x do end"} {
+		err := compileSource(t, decls(50, 150)+tail)
+		if err == nil || !strings.Contains(err.Error(), ":201: too many local variables (limit is 200)") {
+			t.Errorf("%s: got error %v", tail, err)
+		}
+	}
 }
