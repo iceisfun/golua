@@ -24,7 +24,7 @@ Use this when helping someone who imported GoLua and wants to embed Lua in a Go 
 >
 > Note: Go module rules give v0 and v1 the unsuffixed path; only v2+ takes a `/vN` suffix. There is no `github.com/iceisfun/golua/v1`.
 >
-> Both versions share the same provider architecture, sandbox model, and Go interop API — most of this skill applies either way. Lua 5.5-only features (the `global` keyword, named varargs, `local<const>` prefix syntax, `table.create`, `error(nil)` returning `"<no error object>"`; removed math/debug APIs) **do not apply on v1** — the user has 5.4.8 semantics. If you see import path `github.com/iceisfun/golua/v2`, recommend the user install the matching v2 skill copy from the `master` branch.
+> Both versions share the same provider architecture, sandbox model, and Go interop API — most of this skill applies either way. Lua 5.5-only features (named varargs, `local<const>` prefix syntax, `table.create`, `error(nil)` returning `"<no error object>"`; removed math/debug APIs) **do not apply on v1** — the user has 5.4.8 semantics. One exception: v1 parses the `global x = 1` declarations as an experiment; `global` is an ordinary name everywhere else, as in 5.4. If you see import path `github.com/iceisfun/golua/v2`, recommend the user install the matching v2 skill copy from the `master` branch.
 
 ## SKILLS
 
@@ -43,6 +43,7 @@ SKILLS:
   - call Lua functions from Go with v.ProtectedCall
   - pass tables between Go and Lua
   - raise Lua-visible errors with panic(&vm.LuaError{Value: ...})
+  - recover *vm.LuaExitError around Run/ProtectedCall when os.exit is enabled with vm.NewDefaultExitHandler
 - Native function rules:
   - Lua args are 1-indexed with v.Get(1), v.Get(2), ...
   - return values are 0-indexed with v.Set(0), v.Set(1), ...
@@ -50,7 +51,9 @@ SKILLS:
   - use v.ArgCount() for variadic functions
 - Prefer explicit type checks like IsString, IsNumber, IsTable before calling AsString, AsInt, AsTable.
 - If Go owns mutable state, expose closures that capture the Go pointer. If Lua just needs data, return a plain table snapshot.
-- Value constructors: vm.NewInt(int64), vm.NewFloat(float64), vm.NewString(string), vm.NewBool(bool), vm.NewTable(*Table), vm.NewNativeFunc(NativeFunc). Pre-built: vm.Nil, vm.True, vm.False.
+- Value constructors: vm.NewInt(int64), vm.NewFloat(float64), vm.NewString(string), vm.NewBool(bool), vm.NewTable(LuaTable), vm.NewNativeFunc(NativeFunc). Pre-built: vm.Nil, vm.True, vm.False.
+- vm.Value cannot be compared with == or used as a map key (compile error); use a.Equal(b), v.IsNil(), or key maps on v.AsString()/v.AsInt().
+- Create tables with vm.NewEmptyTable() or vm.NewTableWithSize(narray, nhash), not a vm.Table literal.
 - vm.ValueToString(val) converts any Value to a printable string.
 - Tables support metatables: tbl.SetMetatable(mt) / tbl.Metatable(). Set __add, __tostring, __index, __newindex, __len, __eq, __lt, __le, __call, __concat etc. as table fields.
 - Table.Get(key) is raw access (like rawget). Use v.TableGet(tbl, key) for __index-aware access (like tbl[key] in Lua). This matters for class instances.
@@ -117,7 +120,7 @@ func main() {
 | `vm.NewFloat(f float64)` | `float64` | float |
 | `vm.NewString(s string)` | `string` | string |
 | `vm.NewBool(b bool)` | `bool` | boolean |
-| `vm.NewTable(t *vm.Table)` | `*vm.Table` | table |
+| `vm.NewTable(t vm.LuaTable)` | `*vm.Table` or a custom `LuaTable` | table |
 | `vm.NewNativeFunc(f NativeFunc)` | `func(*vm.VM) int` | function |
 | `vm.NewFunction(c *Closure)` | `*vm.Closure` | function |
 | `vm.Nil` | — | nil |
@@ -129,7 +132,9 @@ Use `vm.ValueToString(val)` to convert any Value to a printable string (useful i
 
 Use a one-shot run when the script is transient and you do not care about reusing compiled code or VM state.
 
-Reuse the compiled chunk when you want to run the same script many times:
+Pass arguments for the chunk's `...` with `v.RunArgs(proto, args)`.
+
+Reuse the compiled chunk when you want to run the same script many times (running it does not modify it, so VMs on different goroutines can share it):
 
 ```go
 block, err := parser.Parse("worker", source)
@@ -534,7 +539,7 @@ if not ok then
 end
 ```
 
-Use this for user-facing validation failures. Do not use plain Go panics for normal Lua argument errors.
+Use this for user-facing validation failures. Any other panic in a native function, Go runtime errors included, also reaches Lua as a catchable error, so do not rely on a panic to surface a Go bug.
 
 ## Metatables
 
@@ -602,10 +607,12 @@ print(c)         --> vec2(4, 6)
 
 ### Supported metamethods
 
-All standard Lua 5.4 metamethods work: `__add`, `__sub`, `__mul`, `__div`,
+The standard Lua 5.4 metamethods work: `__add`, `__sub`, `__mul`, `__div`,
 `__mod`, `__pow`, `__unm`, `__idiv`, `__band`, `__bor`, `__bxor`, `__bnot`,
 `__shl`, `__shr`, `__eq`, `__lt`, `__le`, `__concat`, `__len`, `__index`,
-`__newindex`, `__call`, `__tostring`, `__close`.
+`__newindex`, `__call`, `__tostring`, `__close`, `__pairs`, `__name`,
+`__metatable`, `__mode`, and `__gc` (run only when the script calls
+`collectgarbage`, or on the `Limits.GCStepInterval` schedule).
 
 ### __index for default fields or method dispatch
 
@@ -691,17 +698,17 @@ calling `stdlib.Open`:
 
 | Lua module | Provider setter | Default implementation |
 |------------|----------------|----------------------|
-| `io`       | `v.SetIoProvider(...)` | `vm.NewFullIoProvider(root)` (full access) or `vm.NewJailedIoProvider(root)` (read-only, directory-jailed) |
+| `io`       | `v.SetIoProvider(...)` | `vm.NewFullIoProvider(root)` (read-write under `root`) or `vm.NewJailedIoProvider(root)` (read-only under `root`) |
 | `os`       | `v.SetOsProvider(...)` | `vm.NewDefaultOsProvider()` |
 | `debug`    | `v.SetDebugProvider(...)` | `vm.NewDefaultDebugProvider()` |
 | `time`     | `v.SetTimeProvider(...)` | `vm.NewDefaultTimeProvider()` |
 | `chan`      | `v.SetChanProvider(...)` | `vm.NewDefaultChanProvider()` |
-| `exec`     | `v.SetProcessProvider(...)` | `vm.NewDefaultProcessProvider()` |
+| `exec`, `io.popen` | `v.SetProcessProvider(...)` | `vm.NewDefaultProcessProvider()` (`io.popen` requires an IO provider too) |
 | `os.execute` | `v.SetExecProvider(...)` | `vm.NewDefaultExecProvider()` (requires OS provider too) |
-| `os.exit`  | `v.SetExitHandler(...)` | host-defined |
-| `loadfile`/`dofile` | `v.SetCodeProvider(...)` | host-defined (see below) |
+| `os.exit`  | `v.SetExitHandler(...)` | `vm.NewDefaultExitHandler()` (requires OS provider too) |
+| `loadfile`/`dofile`, `require` of Lua files | `v.SetCodeProvider(...)` | `vm.NewDirCodeProvider(root, caps)` (see below) |
 | `package.loadlib` | `v.SetLoadLibProvider(...)` | host-defined |
-| print/warn routing | `v.SetPrintProvider(...)` | built-in (writes to stdout) |
+| print/warn routing | `v.SetPrintProvider(...)` | built-in (`print` to stdout, `warn` to stderr) |
 
 The HTTP module lives in a separate package and must be opened explicitly:
 
@@ -743,6 +750,12 @@ v := vm.New(
 stdlib.Open(v)
 ```
 
+These limits are best effort. They bound call depth, stack and checkpoint visits
+(coroutines share the instruction budget), not heap use, and neither they nor the
+path-jailed providers are a security boundary for hostile code. Go code sees an
+exceeded limit or a cancelled context as a `*vm.LuaError` from `Run`; check
+`ctx.Err()` to recognize a cancellation.
+
 `vm.New()` defaults to `context.Background()`, so `v.Context()` is never nil.
 All provider interface methods receive this context, allowing them to respect
 cancellation, deadlines, and request-scoped values.
@@ -781,7 +794,8 @@ if err := v.Close(ctx); err != nil {
 
 `Close` iterates all set providers and calls `Shutdown` on any that implement
 `Shutdownable`. It returns the first error encountered. Providers that do not
-implement `Shutdownable` are silently skipped.
+implement `Shutdownable` are silently skipped. `Close` also ends the goroutines of
+coroutines the script left suspended; without it they stay parked.
 
 A custom provider using both interfaces:
 
@@ -807,7 +821,7 @@ You can implement your own providers to virtualize I/O and code loading.
 
 Implement `vm.LuaIoProvider` and `vm.LuaFile` to back `io.*` with any storage
 (embed.FS, database blobs, in-memory buffers, network mounts, etc.).
-`JailedIoProvider` is a good reference: it wraps `fs.FS` for read-only access.
+`JailedIoProvider` in `vm/jailed_io.go` is a good reference for read-only access.
 
 ```go
 type EmbedIoProvider struct { fsys fs.FS }
@@ -832,8 +846,8 @@ providers respect cancellation, deadlines, and request-scoped values.
 
 ### Custom code provider
 
-Implement `vm.LuaCodeProvider` to control what `loadfile()` and `dofile()` can
-load. This is how you build a virtual module system without real filesystem
+Implement `vm.LuaCodeProvider` to control what `loadfile()`, `dofile()` and
+`require` can load. This is how you build a virtual module system without real filesystem
 access.
 
 ```go
@@ -930,7 +944,7 @@ type LuaExitHandler interface {
 }
 ```
 
-Setter: `v.SetExitHandler(...)` | Default: `vm.NewDefaultExitHandler()` (panics with `*LuaExitError`)
+Setter: `v.SetExitHandler(...)` | Default: `vm.NewDefaultExitHandler()` (panics with `*LuaExitError`, which passes through `Run` and `ProtectedCall`; the host recovers it)
 
 ### LuaDebugProvider — gates debug.* functions
 
@@ -948,7 +962,7 @@ type LuaDebugCaps struct {
 }
 ```
 
-Setter: `v.SetDebugProvider(...)` | Default: `vm.NewDefaultDebugProvider()` (all enabled)
+Setter: `v.SetDebugProvider(...)` | Default: `vm.NewDefaultDebugProvider()` (all enabled; `debug.debug` is not provided)
 
 ### LuaChanProvider — controls chan.* Go↔Lua channels
 
@@ -988,7 +1002,7 @@ type LuaPrintProvider interface {
 
 Setter: `v.SetPrintProvider(...)` | Default: `vm.NewDefaultPrintProvider()` (stdout/stderr)
 
-### LuaProcessProvider — controls exec.* process spawning
+### LuaProcessProvider — controls exec.* process spawning and io.popen
 
 ```go
 type LuaProcessProvider interface {
