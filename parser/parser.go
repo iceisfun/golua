@@ -98,9 +98,16 @@ type funcScope struct {
 	blockSaves []int // saved nLocals at block entry for scope restore
 }
 
+// lexResult is what one lexer.Next call returned.
+type lexResult struct {
+	tok token.Token
+	err error
+}
+
 type parser struct {
 	lex     *lexer.Lexer
 	tok     token.Token // current (lookahead) token
+	next    *lexResult  // token after tok, when peekNext has read it
 	source  string
 	err     error
 	depth   int         // recursion depth counter
@@ -126,13 +133,49 @@ func isLvalue(e ast.Expr) bool {
 }
 
 func (p *parser) advance() error {
-	tok, err := p.lex.Next()
+	var tok token.Token
+	var err error
+	if p.next != nil {
+		tok, err = p.next.tok, p.next.err
+		p.next = nil
+	} else {
+		tok, err = p.lex.Next()
+	}
 	if err != nil {
 		p.err = err
 		return err
 	}
 	p.tok = tok
 	return nil
+}
+
+// peekNext returns the type of the token after the current one without
+// consuming it. A lexical error in that token is kept for the advance that
+// reaches it; until then the token reads as the end of the source.
+func (p *parser) peekNext() token.Type {
+	if p.next == nil {
+		tok, err := p.lex.Next()
+		p.next = &lexResult{tok: tok, err: err}
+	}
+	if p.next.err != nil {
+		return token.EOS
+	}
+	return p.next.tok.Type
+}
+
+// atGlobalStmt reports whether the current token starts a global declaration.
+// "global" is an ordinary name in Lua 5.4. The declarations are an extension,
+// recognized only where the name begins a statement and the next token is one
+// that no 5.4 statement starting with a name can have there.
+func (p *parser) atGlobalStmt() bool {
+	if p.tok.Type != token.NAME || p.tok.Literal != "global" {
+		return false
+	}
+	switch p.peekNext() {
+	case token.NAME, token.FUNCTION, token.Type('*'), token.Type('<'):
+		return true
+	}
+	return false
 }
 
 func (p *parser) expect(typ token.Type) (token.Token, error) {
@@ -406,8 +449,6 @@ func (p *parser) parseStatement() ast.Stmt {
 		return p.parseFuncStmt()
 	case token.LOCAL:
 		return p.parseLocalStmt()
-	case token.GLOBAL:
-		return p.parseGlobalStmt()
 	case token.RETURN:
 		return p.parseReturnStmt()
 	case token.BREAK:
@@ -419,6 +460,9 @@ func (p *parser) parseStatement() ast.Stmt {
 	case token.DBCOLON:
 		return p.parseLabelStmt()
 	default:
+		if p.atGlobalStmt() {
+			return p.parseGlobalStmt()
+		}
 		return p.parseExprStat()
 	}
 }

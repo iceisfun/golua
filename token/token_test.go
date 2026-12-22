@@ -9,8 +9,8 @@ func TestLookupIdent(t *testing.T) {
 	if LookupIdent("while") != WHILE {
 		t.Error("expected WHILE for 'while'")
 	}
-	if LookupIdent("global") != GLOBAL {
-		t.Error("expected GLOBAL for 'global'")
+	if LookupIdent("global") != NAME {
+		t.Error("expected NAME for 'global'")
 	}
 	if LookupIdent("myvar") != NAME {
 		t.Error("expected NAME for 'myvar'")
@@ -39,6 +39,7 @@ func TestTypeString(t *testing.T) {
 	}{
 		{AND, "and"},
 		{WHILE, "while"},
+		{GLOBAL, "global"},
 		{EQ, "=="},
 		{CONCAT, ".."},
 		{DOTS, "..."},

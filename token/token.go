@@ -27,7 +27,7 @@ const (
 	FALSE
 	FOR
 	FUNCTION
-	GLOBAL // Lua 5.5
+	GLOBAL // never produced by the lexer: "global" is a NAME in Lua 5.4
 	GOTO
 	IF
 	IN
@@ -73,7 +73,6 @@ var keywords = map[string]Type{
 	"false":    FALSE,
 	"for":      FOR,
 	"function": FUNCTION,
-	"global":   GLOBAL,
 	"goto":     GOTO,
 	"if":       IF,
 	"in":       IN,
@@ -105,6 +104,7 @@ func (typ Type) IsKeyword() bool {
 
 // tokenNames maps non-keyword token types to display strings.
 var tokenNames = map[Type]string{
+	GLOBAL:  "global",
 	IDIV:    "//",
 	CONCAT:  "..",
 	DOTS:    "...",
