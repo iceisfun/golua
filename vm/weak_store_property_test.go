@@ -180,9 +180,8 @@ func (m *weakModel) drop(i int) {
 }
 
 // traverse walks the table with Next. With mutate set it also overwrites and
-// clears existing fields and forces collections on the way. It never clears the
-// current field: a weak store loses its place then, though a traversal permits
-// it.
+// clears existing fields and forces collections on the way, all of which a
+// traversal permits.
 func (m *weakModel) traverse(mutate bool) {
 	seen := make(map[int64]bool)
 	heldByID := make(map[int64]*weakModelEntry, len(m.held))
@@ -208,7 +207,11 @@ func (m *weakModel) traverse(mutate bool) {
 			continue
 		}
 		if m.rng.Intn(4) == 0 && !e.key.IsNil() {
-			m.store(e)
+			if m.rng.Intn(2) == 0 {
+				m.remove(e) // the current field
+			} else {
+				m.store(e)
+			}
 		}
 		if m.rng.Intn(4) == 0 && len(m.held) > 0 {
 			o := m.held[m.rng.Intn(len(m.held))]
@@ -216,7 +219,7 @@ func (m *weakModel) traverse(mutate bool) {
 			// new one, which a traversal does not permit.
 			if o.present && !o.mayVanish && m.rng.Intn(2) == 0 {
 				m.store(o)
-			} else if o != e {
+			} else {
 				m.remove(o)
 			}
 		}
@@ -258,14 +261,13 @@ func (m *weakModel) audit() {
 		e := &ws.entries[i]
 		if !e.alive {
 			dead++
-			continue
 		}
 		if got, ok := ws.index[e.indexKey]; !ok || got != i {
 			m.t.Fatalf("slot %d is indexed as %d (%v)", i, got, ok)
 		}
 	}
-	if live := len(ws.entries) - dead; dead != ws.dead || len(ws.index) != live {
-		m.t.Fatalf("dead = %d, want %d; %d index keys for %d live slots", ws.dead, dead, len(ws.index), live)
+	if dead != ws.dead || len(ws.index) != len(ws.entries) {
+		m.t.Fatalf("dead = %d, want %d; %d index keys for %d slots", ws.dead, dead, len(ws.index), len(ws.entries))
 	}
 }
 

@@ -253,3 +253,32 @@ print("lost later", lost)
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// Clearing the current field during a traversal is allowed on a weak table as
+// on any other, also when a collection runs in between, and a cleared key can
+// be stored again.
+func TestWeakTableClearDuringPairs(t *testing.T) {
+	got := runLuaCapture(t, `
+for _, mode in ipairs{"k", "v", "kv"} do
+  local keep, w = {}, setmetatable({}, {__mode = mode})
+  for i = 1, 6 do
+    local o = {}
+    keep[i] = o
+    w[o], w[i], w["s" .. i] = i, o, i
+  end
+  local n = 0
+  for k in pairs(w) do
+    w[k] = nil
+    n = n + 1
+    if n % 5 == 0 then collectgarbage() end
+  end
+  print(mode, n, next(w))
+  w[keep[3]] = 30
+  print(w[keep[3]], next(w) == keep[3], next(w, keep[3]))
+end
+`)
+	want := "k\t18\tnil\n30\ttrue\tnil\nv\t18\tnil\n30\ttrue\tnil\nkv\t18\tnil\n30\ttrue\tnil"
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
