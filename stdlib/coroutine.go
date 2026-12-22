@@ -200,7 +200,7 @@ func newCoroutine(v *vm.VM, fn vm.Value) (*Coroutine, vm.Value) {
 	}
 
 	// Create a table to represent the coroutine
-	coTable := vm.NewEmptyTable()
+	coTable := vm.NewTableWithSize(0, 1)
 	coTable.SetString("__coroutine_id", vm.NewInt(int64(id)))
 	coTable.SetThread(true)
 	thread := vm.NewTable(coTable)
@@ -678,8 +678,24 @@ func (co *Coroutine) abandon() {
 	close(co.resumeCh)
 }
 
+// goStackSize is about what the interpreter's Go frames take on the way from
+// runCoroutine through a Lua function to a yield.
+const goStackSize = 5 << 10
+
+// growGoStack makes the runtime grow the calling goroutine's stack to hold
+// goStackSize in one step. A new goroutine's stack is far smaller, and would
+// otherwise be outgrown several times on the way into the interpreter, each
+// time with more frames to copy and adjust.
+//
+//go:noinline
+func growGoStack() {
+	var frame [goStackSize]byte
+	runtime.KeepAlive(&frame)
+}
+
 // runCoroutine runs the coroutine function in a goroutine
 func runCoroutine(co *Coroutine) {
+	growGoStack()
 	defer func() {
 		// There is no goroutine left to reap once this returns.
 		co.reg.remove(co)
