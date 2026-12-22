@@ -1706,6 +1706,13 @@ func (c *compiler) compileGlobalInit(names []*ast.NameExpr, values []ast.Expr, l
 	nValues := len(values)
 	base := fs.freeReg
 
+	// Reference initglobal resolves each name before it reads the values.
+	for _, name := range names {
+		if !c.checkEnvForGlobal(name.Name, name) {
+			return
+		}
+	}
+
 	lastIsMultiRet := false
 	for i := 0; i < nValues; i++ {
 		if i == nValues-1 && i < nNames-1 && isMultiRet(values[i]) {
@@ -1788,6 +1795,10 @@ func (c *compiler) compileGlobalFuncStmt(s *ast.GlobalFuncStmt) {
 	ge.declOrder[s.Name.Name] = len(fs.locals)
 	// A global function declaration is scope-creating for goto resolution.
 	c.markGlobalBarrier(s.Name.Name)
+
+	if !c.checkEnvForGlobal(s.Name.Name, s.Name) {
+		return
+	}
 
 	protoIdx := c.compileFunc(s.Func, line)
 	closureLine := s.Func.EndLine

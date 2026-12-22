@@ -1365,67 +1365,61 @@ func (c *compiler) markGlobalBarrier(barrierName string) {
 // ---------------------------------------------------------------------------
 
 // checkGlobalRead verifies that a global name is allowed to be read under
-// the current Lua 5.5 global declaration rules.
+// the current Lua 5.5 global declaration rules. Like reference buildvar it
+// checks the declaration of the name first and _ENV after it.
 func (c *compiler) checkGlobalRead(name string, node ast.Node) {
-	ge := &c.fs.globalEnv
-	if c.envDeclaredGlobal(name) {
-		c.error(node, errEnvIsGlobal, name)
-		return
-	}
-	if !ge.explicit {
-		return
-	}
-	if _, ok := ge.names[name]; ok {
-		return
-	}
-	if ge.star {
-		return
-	}
-	c.error(node, errVarNotDeclared, name)
+	c.checkGlobalAccess(name, node)
 }
 
 // checkGlobalWrite verifies that a global name is allowed to be written under
 // the current Lua 5.5 global declaration rules.
 func (c *compiler) checkGlobalWrite(name string, node ast.Node) {
-	ge := &c.fs.globalEnv
-	if c.envDeclaredGlobal(name) {
-		c.error(node, errEnvIsGlobal, name)
-		return
+	if attrib, ok := c.checkGlobalAccess(name, node); ok && attrib == attribConst {
+		c.error(node, errAssignToConst, name)
 	}
-	if !ge.explicit {
-		return
-	}
-	if attrib, ok := ge.names[name]; ok {
-		if attrib == attribConst {
-			c.error(node, errAssignToConst, name)
-		}
-		return
-	}
-	if ge.star {
-		if ge.starAttr == attribConst {
-			c.error(node, errAssignToConst, name)
-		}
-		return
-	}
-	c.error(node, errVarNotDeclared, name)
 }
 
-// envDeclaredGlobal reports whether accessing global variable 'name' (a name
-// other than _ENV itself) must fail because _ENV has been declared via a
-// `global _ENV` statement. In Lua 5.5 a global access compiles to _ENV[name];
-// if _ENV itself resolves as a global rather than an upvalue/local, the
-// compiler raises "_ENV is global when accessing variable 'name'" (lparser.c
-// buildglobal). A local/upvalue _ENV shadowing the declaration suppresses it.
-func (c *compiler) envDeclaredGlobal(name string) bool {
-	if name == envUpvalueName {
-		return false
+// checkGlobalAccess raises the errors common to reading and writing a global
+// and returns the attribute it was declared with.
+func (c *compiler) checkGlobalAccess(name string, node ast.Node) (attrib string, ok bool) {
+	ge := &c.fs.globalEnv
+	if ge.explicit {
+		var declared bool
+		if attrib, declared = ge.names[name]; !declared {
+			if !ge.star {
+				c.error(node, errVarNotDeclared, name)
+				return "", false
+			}
+			attrib = ge.starAttr
+		}
 	}
+	return attrib, c.checkEnvForGlobal(name, node)
+}
+
+// envDeclaredGlobal reports whether every global access must fail because _ENV
+// has been declared via a `global _ENV` statement. In Lua 5.5 a global access
+// compiles to _ENV[name]; if _ENV itself resolves as a global rather than an
+// upvalue/local, the compiler raises "_ENV is global when accessing variable
+// 'name'" (lparser.c buildglobal). That includes the name _ENV itself, which is
+// then a global like any other. A local _ENV declared after the `global _ENV`,
+// here or in an enclosing function, suppresses it.
+func (c *compiler) envDeclaredGlobal() bool {
 	fs := c.fs
 	if _, ok := fs.globalEnv.names[envUpvalueName]; !ok {
 		return false
 	}
-	// A real local or upvalue _ENV shadows the global declaration.
 	if _, ok := fs.lookupLocal(envUpvalueName); ok {
+		return false
+	}
+	_, ok := c.resolveUpvalue(fs, envUpvalueName)
+	return !ok
+}
+
+// checkEnvForGlobal raises the error for accessing global 'name' while _ENV is
+// itself declared global. It reports whether the access is allowed.
+func (c *compiler) checkEnvForGlobal(name string, node ast.Node) bool {
+	if c.envDeclaredGlobal() {
+		c.error(node, errEnvIsGlobal, name)
 		return false
 	}
 	return true

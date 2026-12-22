@@ -205,3 +205,46 @@ func TestGlobalDeclMultiAssign(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+// TestGlobalDeclEnv covers `global _ENV`: every global access goes through
+// _ENV, so once _ENV itself is a global none can be compiled, including one to
+// _ENV and those made by global declarations. Expected results are those of
+// lua5.5.0.
+func TestGlobalDeclEnv(t *testing.T) {
+	const envIsGlobal = "_ENV is global when accessing variable "
+	for _, tc := range []struct{ src, want string }{
+		{"global _ENV; _ENV = 1", envIsGlobal + "'_ENV'"},
+		{"global _ENV; local y = _ENV", envIsGlobal + "'_ENV'"},
+		{"global _ENV; local a; a, _ENV = 1, 2", envIsGlobal + "'_ENV'"},
+		{"global _ENV; _ENV.x = 1", envIsGlobal + "'_ENV'"},
+		{"global _ENV; function _ENV() end", envIsGlobal + "'_ENV'"},
+		{"global _ENV; local function f() return _ENV end", envIsGlobal + "'_ENV'"},
+		{"local _ENV = {}; global _ENV; _ENV = 1", envIsGlobal + "'_ENV'"},
+		{"global _ENV <const>; _ENV = 1", envIsGlobal + "'_ENV'"},
+		{"global _ENV; global _ENV = 1", envIsGlobal + "'_ENV'"},
+		{"global function _ENV() end", envIsGlobal + "'_ENV'"},
+		{"global _ENV; global function f() end", envIsGlobal + "'f'"},
+		{"global _ENV; global x, y = 1, 2", envIsGlobal + "'x'"},
+		{"global _ENV, x; x = 1", envIsGlobal + "'x'"},
+		{"global _ENV; x = 1", "variable 'x' not declared"},
+
+		{"global _ENV; return 1", ""},
+		{"global _ENV; global _ENV", ""},
+		{"global x; return _ENV", ""},
+		{"global *; _ENV = {}", ""},
+		{"do global _ENV end x = _ENV", ""},
+		// A local _ENV declared later is an environment again, for the
+		// functions nested in its scope too.
+		{"global _ENV, x; local _ENV = {}; x = 1", ""},
+		{"global _ENV, x; local _ENV = {}; return function() return function() x = 1 end end", ""},
+		{"global _ENV; return function(_ENV) return function() return _ENV end end", ""},
+	} {
+		err := mustCompileGlobal(tc.src)
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: unexpected error %v", tc.src, err)
+		case tc.want != "" && (err == nil || !strings.HasSuffix(err.Error(), tc.want)):
+			t.Errorf("%s: got error %v, want %q", tc.src, err, tc.want)
+		}
+	}
+}
