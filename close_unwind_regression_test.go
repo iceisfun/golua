@@ -144,6 +144,15 @@ func TestCloseUnwindOrder(t *testing.T) {
 			"conn x;file nil;outer nil;false outer failed;dead"},
 		{"close coroutine suspended in close, xpcall, close error", suspended("xpcall", outerFails),
 			"handler x;conn x;file nil;outer nil;false outer failed;dead"},
+		{"nested xpcall keeps the outer handler", `
+			local function f()
+				local a <close> = C(function(_, e) T('a', e) xpcall(error, tostring) error('f', 0) end)
+				local b <close> = C(function(_, e) T('b', e) xpcall(type, tostring, 1) error('e', 0) end)
+				xpcall(function() end, tostring)
+				error('boom', 0)
+			end
+			T(xpcall(f, function(m) return 'H:' .. m .. ' ' .. tostring(debug.getinfo(3, 'f').func == f) end))`,
+			"b H:boom true;a H:e false;false H:f false"},
 		{"handler runs for a re-raised value", `
 			local function reraise(_, e) T('c', e) error(e, 0) end
 			T(xpcall(function()
@@ -152,6 +161,12 @@ func TestCloseUnwindOrder(t *testing.T) {
 				error('x', 0)
 			end, function(m) T('H', m) return m end))`,
 			"H x;H x;c x;H x;false x"},
+		{"handler stays armed across a library callback", `
+			T(xpcall(function()
+				local a <close> = C(function(_, e) T('a', e) error('y', 0) end)
+				string.gsub('s', 's', function() error('x', 0) end)
+			end, function(m) T('H', m) return '<' .. m .. '>' end))`,
+			"H x;a <x>;H y;false <y>"},
 		{"variables captured in a failed close handler", `
 			local get
 			pcall(function()
@@ -179,5 +194,30 @@ func TestCloseUnwindOrder(t *testing.T) {
 				t.Errorf("got  %s\nwant %s", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestHostProtectedCallInsideXpcall: a host native that calls ProtectedCall and
+// handles the error itself is a lua_pcall with no message handler. An xpcall
+// around it must neither run its handler on that error nor lose its own error
+// to it.
+func TestHostProtectedCallInsideXpcall(t *testing.T) {
+	v := newCloseUnwindVM(t)
+	v.SetGlobal("try", vm.NewNativeFunc(func(v *vm.VM) int {
+		result := "ok"
+		if _, err := v.ProtectedCall(v.Get(1), nil); err != nil {
+			result = "caught " + err.Error()
+		}
+		v.Set(0, vm.NewString(result))
+		return 1
+	}))
+	got, _, _ := runCloseUnwind(t, v, `
+		local function inner() string.gsub('s', 's', function() error('inner', 0) end) end
+		local function h(m) T('H', m) return '<' .. m .. '>' end
+		T(xpcall(function() return try(inner) end, h))
+		T(xpcall(function() error('outer: ' .. try(inner), 0) end, h))
+		return table.concat(log, ';')`)
+	if want := "true caught inner;H outer: caught inner;false <outer: caught inner>"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }

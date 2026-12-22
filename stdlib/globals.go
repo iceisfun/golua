@@ -346,7 +346,7 @@ func luaPcall(v *vm.VM) int {
 
 	// Call the function with error protection
 	// ProtectedCall handles __call metamethods for tables
-	results, err := v.ProtectedCall(fn, args)
+	results, err := v.ProtectedCallRaw(fn, args)
 
 	// Clear the error call stack snapshot — pcall has consumed the error,
 	// so stale frames shouldn't leak into subsequent unrelated tracebacks.
@@ -399,7 +399,16 @@ func luaXpcall(v *vm.VM) int {
 	}
 
 	// Set message handler so ProtectedCall can call it BEFORE truncating
-	// the call stack (allowing debug.traceback to see the full stack).
+	// the call stack (allowing debug.traceback to see the full stack). An
+	// enclosing xpcall gets its own handler back when this one returns.
+	savedMsgHandler := v.GetMsgHandler()
+	savedMsgHandlerUsed := v.IsMsgHandlerUsed()
+	savedMsgHandlerResult := v.GetMsgHandlerResult()
+	defer func() {
+		v.SetMsgHandler(savedMsgHandler)
+		v.SetMsgHandlerUsed(savedMsgHandlerUsed)
+		v.SetMsgHandlerResult(savedMsgHandlerResult)
+	}()
 	v.SetMsgHandler(msgh)
 	v.SetMsgHandlerUsed(false)
 	v.SetMsgHandlerResult(vm.Nil)
@@ -410,7 +419,7 @@ func luaXpcall(v *vm.VM) int {
 		defer exitDirectLoad()
 	}
 
-	results, err := v.ProtectedCall(fn, args)
+	results, err := v.ProtectedCallRaw(fn, args)
 
 	// Clear the error call stack snapshot — xpcall has consumed the error.
 	v.ClearLastErrorCallStack()
@@ -429,7 +438,7 @@ func luaXpcall(v *vm.VM) int {
 				errVal = vm.NewString(err.Error())
 			}
 			exitNonYieldable := v.EnterNonYieldable()
-			handlerResults, handlerErr := v.ProtectedCall(msgh, []vm.Value{errVal})
+			handlerResults, handlerErr := v.ProtectedCallRaw(msgh, []vm.Value{errVal})
 			exitNonYieldable()
 			if handlerErr != nil {
 				v.Set(1, vm.NewString("error in error handling"))
@@ -439,16 +448,8 @@ func luaXpcall(v *vm.VM) int {
 				v.Set(1, vm.Nil)
 			}
 		}
-		// Clear message handler state
-		v.SetMsgHandler(vm.Nil)
-		v.SetMsgHandlerUsed(false)
-		v.SetMsgHandlerResult(vm.Nil)
 		return 2
 	}
-	// Clear message handler state on success
-	v.SetMsgHandler(vm.Nil)
-	v.SetMsgHandlerUsed(false)
-	v.SetMsgHandlerResult(vm.Nil)
 
 	// Success: return true followed by all results
 	v.EnsureStack(v.Base() + 1 + len(results))

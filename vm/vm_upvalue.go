@@ -109,7 +109,12 @@ func (vm *VM) callCloseHandlers(level int, errVal Value, useMsgHandler bool) (la
 	recordError := func(r interface{}) {
 		lastErr = r
 		errVal = panicErrorValue(r)
-		if useMsgHandler && !vm.msgHandler.IsNil() {
+		if useMsgHandler && vm.msgHandler.IsNil() && !vm.disarmedMsgHandler.IsNil() {
+			// Already handled at a boundary inside the __close handler.
+			vm.msgHandler = vm.disarmedMsgHandler
+			vm.disarmedMsgHandler = Nil
+			errVal = vm.msgHandlerResult
+		} else if useMsgHandler && !vm.msgHandler.IsNil() {
 			// Every error raised by a handler goes through xpcall's message
 			// handler, even one that re-raises the value it was given.
 			errStack := make([]callFrame, len(vm.callStack))

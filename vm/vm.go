@@ -113,9 +113,15 @@ type VM struct {
 	// Message handler for xpcall: called inside ProtectedCall's recovery
 	// BEFORE the call stack is truncated, so debug.traceback can see
 	// the full stack. Set by xpcall and cleared after use.
-	msgHandler         Value
-	msgHandlerResult   Value
-	msgHandlerUsed     bool
+	msgHandler       Value
+	msgHandlerResult Value
+	msgHandlerUsed   bool
+	// disarmedMsgHandler holds the message handler while an error it has
+	// already handled travels from an inner protected boundary that re-raises
+	// it (gsub, sort, require, ...) to the next one. It keeps the handler from
+	// running twice on that error, and lets the next boundary re-arm it for
+	// errors raised by __close handlers. Nil whenever Lua code is running.
+	disarmedMsgHandler Value
 	lastErrorCallStack []callFrame // saved call stack from the last error
 
 	// inMsgHandler tracks whether we're inside an xpcall message handler.
@@ -381,7 +387,10 @@ func (vm *VM) RunArgs(proto *compiler.Proto, args []Value) ([]Value, error) {
 func (vm *VM) GetMsgHandler() Value { return vm.msgHandler }
 
 // SetMsgHandler sets the xpcall message handler.
-func (vm *VM) SetMsgHandler(h Value) { vm.msgHandler = h }
+func (vm *VM) SetMsgHandler(h Value) {
+	vm.msgHandler = h
+	vm.disarmedMsgHandler = Nil
+}
 
 // GetMsgHandlerResult returns the result from the last message handler call.
 func (vm *VM) GetMsgHandlerResult() Value { return vm.msgHandlerResult }
@@ -451,7 +460,7 @@ func (vm *VM) callMsgHandler(msgh Value, errVal Value, errorCallStack []callFram
 			vm.callStack = errorCallStack
 			exit := vm.EnterNonYieldable()
 			defer exit()
-			hResults, hErr = vm.ProtectedCall(msgh, []Value{errv})
+			hResults, hErr = vm.protectedCall(msgh, []Value{errv})
 		}()
 		if panicked {
 			return nil, true, nextErr
@@ -512,7 +521,45 @@ func (vm *VM) callMsgHandler(msgh Value, errVal Value, errorCallStack []callFram
 // If fn is a table with a __call metamethod, the metamethod is invoked.
 // Returns the function's results on success, or an error on failure.
 // This is the Go equivalent of Lua's pcall().
-func (vm *VM) ProtectedCall(fn Value, args []Value) (results []Value, err error) {
+//
+// Like lua_pcall with no message handler, the call is its own error
+// boundary: a native function that makes it while a Lua xpcall is in
+// progress does not run that xpcall's message handler on the errors it
+// catches, and leaves the handler armed for the xpcall's own error.
+func (vm *VM) ProtectedCall(fn Value, args []Value) ([]Value, error) {
+	if !vm.msgHandler.IsNil() || !vm.disarmedMsgHandler.IsNil() {
+		savedMsgHandler := vm.msgHandler
+		savedDisarmed := vm.disarmedMsgHandler
+		savedMsgHandlerUsed := vm.msgHandlerUsed
+		savedMsgHandlerResult := vm.msgHandlerResult
+		savedErrorCallStack := vm.lastErrorCallStack
+		vm.msgHandler = Nil
+		vm.disarmedMsgHandler = Nil
+		vm.msgHandlerUsed = false
+		vm.msgHandlerResult = Nil
+		vm.lastErrorCallStack = nil
+		defer func() {
+			vm.msgHandler = savedMsgHandler
+			vm.disarmedMsgHandler = savedDisarmed
+			vm.msgHandlerUsed = savedMsgHandlerUsed
+			vm.msgHandlerResult = savedMsgHandlerResult
+			vm.lastErrorCallStack = savedErrorCallStack
+		}()
+	}
+	return vm.protectedCall(fn, args)
+}
+
+// ProtectedCallRaw is ProtectedCall for library code that implements
+// xpcall, or that stands in for an unprotected lua_call and re-raises or
+// reports what it catches (require, dofile, load's reader). An error
+// raised inside fn reaches the pending xpcall message handler at its raise
+// point, as it would through lua_call, and IsMsgHandlerUsed and
+// GetMsgHandlerResult report what the handler made of it.
+func (vm *VM) ProtectedCallRaw(fn Value, args []Value) ([]Value, error) {
+	return vm.protectedCall(fn, args)
+}
+
+func (vm *VM) protectedCall(fn Value, args []Value) (results []Value, err error) {
 	// Save VM state for recovery
 	savedTop := vm.top
 	savedCallStackLen := len(vm.callStack)
@@ -618,7 +665,11 @@ func (vm *VM) ProtectedCall(fn Value, args []Value) (results []Value, err error)
 			// handler then errors, the message handler is called AGAIN with
 			// the __close error, and that result replaces the original.
 			var msgh Value
-			if errorCallStack != nil {
+			if vm.msgHandler.IsNil() && !vm.disarmedMsgHandler.IsNil() {
+				// Handled at an inner boundary, which re-raised the error.
+				msgh = vm.disarmedMsgHandler
+				vm.disarmedMsgHandler = Nil
+			} else if errorCallStack != nil {
 				// Call message handler with original error first
 				msgh = vm.msgHandler
 				vm.msgHandler = Nil
@@ -648,7 +699,7 @@ func (vm *VM) ProtectedCall(fn Value, args []Value) (results []Value, err error)
 			if !skipTBC {
 				// Extract the Lua error value to pass to __close handlers
 				var closeErrVal Value
-				if vm.msgHandlerUsed {
+				if !msgh.IsNil() {
 					closeErrVal = vm.msgHandlerResult
 				} else if le, ok := r.(*LuaError); ok {
 					closeErrVal = le.Value
@@ -672,6 +723,7 @@ func (vm *VM) ProtectedCall(fn Value, args []Value) (results []Value, err error)
 					}
 				}
 			}
+			vm.disarmedMsgHandler = msgh
 			// Restore vm.top after __close handlers are done.
 			// When skipTBC is set (coroutine top-level), keep the stack
 			// intact so ClosePendingTBC can access TBC values later.
@@ -764,7 +816,7 @@ func (vm *VM) ProtectedCall(fn Value, args []Value) (results []Value, err error)
 		copy(newArgs[1:], args)
 		vm.pendingCallName = "call"
 		vm.pendingCallNameWhat = "metamethod"
-		return vm.ProtectedCall(mm, newArgs)
+		return vm.protectedCall(mm, newArgs)
 	}
 
 	return nil, vm.runtimeError("attempt to call a %s value", vm.ObjTypeName(fn))
@@ -999,7 +1051,7 @@ func (vm *VM) CallCoroutine(closure *Closure, args []Value) ([]Value, error) {
 // an unhandled error (only closed on GC or coroutine.close).
 func (vm *VM) ProtectedCallCoroutine(fn Value, args []Value) ([]Value, error) {
 	vm.skipTBCCleanup = true
-	return vm.ProtectedCall(fn, args)
+	return vm.protectedCall(fn, args)
 }
 
 // ProtectedCallNoTBCClose is ProtectedCall without acting as a to-be-closed
@@ -1011,7 +1063,7 @@ func (vm *VM) ProtectedCallCoroutine(fn Value, args []Value) ([]Value, error) {
 // pending for coroutine.close when the error escapes the coroutine.
 func (vm *VM) ProtectedCallNoTBCClose(fn Value, args []Value) ([]Value, error) {
 	vm.skipTBCCleanup = true
-	return vm.ProtectedCall(fn, args)
+	return vm.protectedCall(fn, args)
 }
 
 // ClosePendingTBC closes all pending to-be-closed variables on this VM.
