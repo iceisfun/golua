@@ -297,3 +297,43 @@ func BenchmarkWorstCaseWildcard(b *testing.B) {
 		}
 	})
 }
+
+// '*' backtracks by whole characters, never into the middle of a UTF-8 rune.
+func TestStarDoesNotSplitRunes(t *testing.T) {
+	for _, c := range [][2]string{
+		{"*??", "€"}, {"*[^€]", "€"}, {"*[^é a]", "é"}, {"\xc3*", "é"}, {"\xc3?", "é"},
+	} {
+		if ok, err := Match(c[0], c[1]); ok || err != nil {
+			t.Errorf("Match(%q, %q) = %v, %v; want false", c[0], c[1], ok, err)
+		}
+		if ok, _, err := MatchNamed(c[0], c[1]); ok || err != nil {
+			t.Errorf("MatchNamed(%q, %q) = %v, %v; want false", c[0], c[1], ok, err)
+		}
+	}
+}
+
+// Invalid UTF-8 bytes (Latin-1 file names, say) equal only themselves.
+func TestInvalidUTF8BytesAreDistinct(t *testing.T) {
+	for _, c := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"a-é-\xff", "a-é-\xfe", false},
+		{"a-é-\xff", "A-É-\xff", true},
+		{"a-é-\xff", "a-é-\ufffd", false},
+		{"a-\ufffd", "a-\xff", false},
+		{"a?b", "a\xffb", true},
+		{"*\xfe", "x\xff\xfe", true},
+		{"[\xff]", "\xff", true},
+		{"[\xff]", "\xfe", false},
+		{"[^\xff]", "\xfe", true},
+		{"\\\xff", "\xfe", false},
+	} {
+		if ok, err := Match(c.pattern, c.name); ok != c.want || err != nil {
+			t.Errorf("Match(%q, %q) = %v, %v; want %v", c.pattern, c.name, ok, err, c.want)
+		}
+		if ok, _, err := MatchNamed(c.pattern, c.name); ok != c.want || err != nil {
+			t.Errorf("MatchNamed(%q, %q) = %v, %v; want %v", c.pattern, c.name, ok, err, c.want)
+		}
+	}
+}
