@@ -12,9 +12,16 @@ import (
 // string.format(formatstring, ...)
 func stringFormat(v *vm.VM) int {
 	format := getString(v, 1, "string.format")
-	vals := make([]vm.Value, v.ArgCount()-1)
-	for i := 2; i <= v.ArgCount(); i++ {
-		vals[i-2] = v.Get(i)
+	// The arguments are copied out first: __tostring runs on the stack and can
+	// overwrite their slots. A short list stays in this frame.
+	n := v.ArgCount()
+	var local [8]vm.Value
+	vals := local[:0]
+	if n-1 > len(local) {
+		vals = make([]vm.Value, 0, n-1)
+	}
+	for i := 2; i <= n; i++ {
+		vals = append(vals, v.Get(i))
 	}
 
 	result := luaFormatValues(v, format, vals)
@@ -28,11 +35,20 @@ func luaFormatValues(v *vm.VM, format string, vals []vm.Value) string {
 	// the result past what Go can allocate and abort the host with an
 	// UNCATCHABLE runtime OOM. Every write is checked before it happens.
 	result := capBuilder{limit: maxStrResultSize}
+	if len(format) < largePiece {
+		result.pending.Grow(len(format) + 8*len(vals))
+	}
 	argIdx := 0
+	var buf [64]byte // scratch for conversions appended without fmt
 
 	for i := 0; i < len(format); i++ {
 		if format[i] != '%' {
-			result.addChar(format[i])
+			n := strings.IndexByte(format[i:], '%')
+			if n < 0 {
+				n = len(format) - i
+			}
+			result.addString(format[i : i+n])
+			i += n - 1
 			continue
 		}
 
@@ -54,18 +70,18 @@ func luaFormatValues(v *vm.VM, format string, vals []vm.Value) string {
 		}
 
 		// Parse flags and width/precision
-		spec := "%"
+		start := i - 1 // the '%'
 		for i < len(format) && !strings.ContainsRune("diouxXeEfFgGaAcspq%", rune(format[i])) {
 			if !strings.ContainsRune("#0- +.0123456789", rune(format[i])) {
 				// Lua 5.4: check for argument existence before reporting invalid conversion
 				if argIdx >= len(vals) {
 					callerArgError(v, argIdx+2, "string.format", "no value")
 				}
-				panic(fmt.Sprintf("invalid conversion '%s%c' to 'format'", spec, format[i]))
+				panic(fmt.Sprintf("invalid conversion '%s%c' to 'format'", format[start:i], format[i]))
 			}
-			spec += string(format[i])
 			i++
 		}
+		spec := format[start:i] // '%', flags, width and precision
 		if i >= len(format) {
 			if argIdx >= len(vals) {
 				callerArgError(v, argIdx+2, "string.format", "no value")
@@ -116,8 +132,17 @@ func luaFormatValues(v *vm.VM, format string, vals []vm.Value) string {
 
 		switch specChar {
 		case 'd', 'i':
-			goSpec := spec + "d"
 			if i, ok := val.ToInt(); ok {
+				if width, pad, ok := plainWidth(spec); ok {
+					digits := strconv.AppendInt(buf[:0], i, 10)
+					if pad == '0' && i < 0 {
+						// Zeros go between the sign and the digits.
+						result.addChar('-')
+						digits, width = digits[1:], width-1
+					}
+					result.addPadded(digits, width, pad)
+					break
+				}
 				validateConversion(spec, specChar)
 				if i == 0 {
 					if prec, hasPrec := parsePrecision(spec); hasPrec && prec == 0 {
@@ -141,17 +166,16 @@ func luaFormatValues(v *vm.VM, format string, vals []vm.Value) string {
 						break
 					}
 				}
-				result.addString(fmt.Sprintf(goSpec, i))
+				result.addBytes(fmt.Appendf(buf[:0], spec+"d", i))
 			} else if _, ok := val.ToNumber(); ok {
 				callerArgError(v, argIdx+1, "string.format", "number has no integer representation")
 			} else {
 				callerArgError(v, argIdx+1, "string.format", fmt.Sprintf("number expected, got %s", v.ObjTypeName(val)))
 			}
 		case 'u':
-			goSpec := spec + "d"
 			if i, ok := val.ToInt(); ok {
 				validateConversion(spec, specChar)
-				result.addString(fmt.Sprintf(goSpec, uint64(i)))
+				result.addBytes(fmt.Appendf(buf[:0], spec+"d", uint64(i)))
 			} else if _, ok := val.ToNumber(); ok {
 				callerArgError(v, argIdx+1, "string.format", "number has no integer representation")
 			} else {
@@ -160,6 +184,18 @@ func luaFormatValues(v *vm.VM, format string, vals []vm.Value) string {
 		case 'o', 'x', 'X':
 			if i, ok := val.ToInt(); ok {
 				validateConversion(spec, specChar)
+				if width, pad, ok := plainWidth(spec); ok && specChar != 'o' {
+					digits := strconv.AppendUint(buf[:0], uint64(i), 16)
+					if specChar == 'X' {
+						for k, c := range digits {
+							if c >= 'a' {
+								digits[k] = c - ('a' - 'A')
+							}
+						}
+					}
+					result.addPadded(digits, width, pad)
+					break
+				}
 				result.addString(formatIntHex(spec, specChar, uint64(i)))
 			} else if _, ok := val.ToNumber(); ok {
 				callerArgError(v, argIdx+1, "string.format", "number has no integer representation")
@@ -167,12 +203,6 @@ func luaFormatValues(v *vm.VM, format string, vals []vm.Value) string {
 				callerArgError(v, argIdx+1, "string.format", fmt.Sprintf("number expected, got %s", v.ObjTypeName(val)))
 			}
 		case 'e', 'E', 'f', 'g', 'G':
-			goSpec := spec
-			// C default precision for %g/%G is 6; Go uses shortest-unique
-			if (specChar == 'g' || specChar == 'G') && !strings.Contains(spec, ".") {
-				goSpec = goSpec + ".6"
-			}
-			goSpec = goSpec + string(specChar)
 			// Coerce integer-first (like Lua's luaO_str2num), so a string such
 			// as "-0" parses to the integer 0 and converts to +0.0 — not the
 			// float -0.0 a direct string->float parse would yield.
@@ -182,8 +212,15 @@ func luaFormatValues(v *vm.VM, format string, vals []vm.Value) string {
 					result.addString(special)
 				} else if (specChar == 'g' || specChar == 'G') && strings.Contains(spec, "#") {
 					result.addString(formatAltGeneralFloat(spec, specChar, n))
+				} else if prec, ok := plainFixedPrecision(spec, specChar); ok {
+					result.addBytes(strconv.AppendFloat(buf[:0], n, 'f', prec, 64))
 				} else {
-					result.addString(fmt.Sprintf(goSpec, n))
+					goSpec := spec
+					// C default precision for %g/%G is 6; Go uses shortest-unique
+					if (specChar == 'g' || specChar == 'G') && !strings.Contains(spec, ".") {
+						goSpec = goSpec + ".6"
+					}
+					result.addBytes(fmt.Appendf(buf[:0], goSpec+string(specChar), n))
 				}
 			} else {
 				callerArgError(v, argIdx+1, "string.format", fmt.Sprintf("number expected, got %s", v.ObjTypeName(val)))
@@ -262,7 +299,7 @@ func luaFormatValues(v *vm.VM, format string, vals []vm.Value) string {
 				result.addString(str)
 			} else {
 				// Lua 5.4 counts bytes (not runes) for width/precision
-				result.addString(formatStringByBytes(spec, str))
+				addStringByBytes(&result, spec, str)
 			}
 		case 'q':
 			// Quotes into the result rather than handing back a finished
@@ -315,6 +352,47 @@ func precheckFormatArgType(v *vm.VM, val vm.Value, conv byte, argPos int) {
 		}
 		callerArgError(v, argPos, "string.format", fmt.Sprintf("number expected, got %s", v.ObjTypeName(val)))
 	}
+}
+
+// plainWidth recognizes a conversion spec that is nothing but an optional
+// width, possibly zero-padded ("%", "%5", "%05"), and returns that width and
+// the padding byte. Integer conversions of this shape need no fmt.
+func plainWidth(spec string) (width int, pad byte, ok bool) {
+	i, pad := 1, byte(' ')
+	if i < len(spec) && spec[i] == '0' {
+		i, pad = i+1, '0'
+	}
+	for ; i < len(spec); i++ {
+		if spec[i] < '0' || spec[i] > '9' {
+			return 0, 0, false
+		}
+		width = width*10 + int(spec[i]-'0')
+	}
+	return width, pad, true
+}
+
+// addPadded appends p right-aligned in a field of the given width.
+func (cb *capBuilder) addPadded(p []byte, width int, pad byte) {
+	for n := len(p); n < width; n++ {
+		cb.addChar(pad)
+	}
+	cb.addBytes(p)
+}
+
+// plainFixedPrecision reports the precision of an %f conversion that has no
+// flags or width, which strconv formats exactly as fmt does.
+func plainFixedPrecision(spec string, conv byte) (int, bool) {
+	if conv != 'f' {
+		return 0, false
+	}
+	if spec == "%" {
+		return 6, true
+	}
+	if spec[1] != '.' {
+		return 0, false
+	}
+	prec, _ := parsePrecision(spec)
+	return prec, true
 }
 
 // hexFloatZeroPad inserts zero padding after the sign + "0x"/"0X" prefix
@@ -1023,11 +1101,10 @@ func validateFormatWidthPrec(spec string, conv byte) {
 func validateConversion(spec string, conv byte) {
 	// Parse only the actual flags (before width/precision digits)
 	j := 1 // skip '%'
-	flags := ""
 	for j < len(spec) && strings.ContainsRune("#0- +", rune(spec[j])) {
-		flags += string(spec[j])
 		j++
 	}
+	flags := spec[1:j]
 	// Skip width digits
 	for j < len(spec) && spec[j] >= '0' && spec[j] <= '9' {
 		j++
@@ -1077,9 +1154,9 @@ func validateConversion(spec string, conv byte) {
 	}
 }
 
-// formatStringByBytes formats a string with byte-based width and precision,
+// addStringByBytes appends a string with byte-based width and precision,
 // matching Lua 5.4's C sprintf behavior (not Go's rune-based formatting).
-func formatStringByBytes(spec, str string) string {
+func addStringByBytes(b *capBuilder, spec, str string) {
 	// Parse width and precision from spec (e.g. "%-10.5")
 	s := spec[1:] // skip '%'
 	leftAlign := false
@@ -1112,14 +1189,17 @@ func formatStringByBytes(spec, str string) string {
 		str = str[:prec]
 	}
 	// Apply width (pad with spaces, counting bytes)
-	if width > len(str) {
-		pad := strings.Repeat(" ", width-len(str))
-		if leftAlign {
-			return str + pad
+	if !leftAlign {
+		for n := len(str); n < width; n++ {
+			b.addChar(' ')
 		}
-		return pad + str
 	}
-	return str
+	b.addString(str)
+	if leftAlign {
+		for n := len(str); n < width; n++ {
+			b.addChar(' ')
+		}
+	}
 }
 
 // appendQuoted implements Lua's %q format for proper Lua-parseable quoting,
