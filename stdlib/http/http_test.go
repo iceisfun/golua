@@ -10,6 +10,7 @@ import (
 
 	"github.com/iceisfun/golua/v2/compiler"
 	"github.com/iceisfun/golua/v2/parser"
+	"github.com/iceisfun/golua/v2/stdlib"
 	"github.com/iceisfun/golua/v2/vm"
 )
 
@@ -524,4 +525,54 @@ func registerBasics(v *vm.VM) {
 		v.Set(0, vm.NewString(v.Get(1).Type()))
 		return 1
 	}))
+}
+
+// A table body that refers back to itself raises a catchable error instead of
+// recursing until the Go stack overflows.
+func TestPostCyclicTableBody(t *testing.T) {
+	v := vm.New()
+	stdlib.Open(v)
+	Open(v)
+	runLua(t, v, `
+		local function fails(method, body, want)
+			local ok, err = pcall(method, "http://127.0.0.1:1/", body)
+			assert(not ok and err:find(want, 1, true), tostring(err))
+		end
+		local self = {} self.self = self
+		local a = { name = "x" } a.child = { parent = a }
+		local arr = { 1 } arr[2] = arr
+		local methods = { http.post, http.put, http.patch }
+		for i = 1, #methods do
+			local method = methods[i]
+			fails(method, self, "cyclic table")
+			fails(method, a, "cyclic table")
+			fails(method, arr, "cyclic table")
+		end
+		fails(function(url, body) return http.fetch({ url = url, method = "POST", body = body }) end,
+			self, "cyclic table")
+
+		local deep = {}
+		for i = 1, 5000 do deep = { deep } end
+		fails(http.post, deep, "table nesting too deep")
+	`)
+}
+
+// A table referenced twice without forming a cycle is encoded at each place.
+func TestPostSharedTableBody(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = string(body)
+	}))
+	defer srv.Close()
+
+	v := newTestVM()
+	v.SetGlobal("test_url", vm.NewString(srv.URL))
+	runLua(t, v, `
+		local s = { 1 }
+		http.post(test_url, { a = s, b = s, c = { s, s } })
+	`)
+	if want := `{"a":[1],"b":[1],"c":[[1],[1]]}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
+	}
 }

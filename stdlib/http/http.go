@@ -17,9 +17,11 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -238,15 +240,45 @@ func getOptions(v *vm.VM, idx int) requestOpts {
 	return opts
 }
 
+// maxJSONDepth bounds how deeply a request body's tables may nest.
+const maxJSONDepth = 1000
+
 // luaTableToJSON converts a Lua table to a JSON byte slice.
 func luaTableToJSON(tbl vm.LuaTable) ([]byte, error) {
-	return json.Marshal(luaTableToInterface(tbl))
+	enc := jsonEncoder{path: make(map[vm.LuaTable]bool)}
+	val, err := enc.table(tbl)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(val)
 }
 
-// luaTableToInterface converts a Lua table to a Go interface{} suitable for
-// json.Marshal. Sequential integer keys starting from 1 produce an array;
-// otherwise a map is produced.
-func luaTableToInterface(tbl vm.LuaTable) any {
+// jsonEncoder converts Lua values to the Go values json.Marshal accepts. path
+// holds the tables currently being converted: meeting one of them again is a
+// cycle, while a table merely referenced twice is encoded twice.
+type jsonEncoder struct {
+	path  map[vm.LuaTable]bool
+	depth int
+}
+
+// table converts a Lua table. Sequential integer keys starting from 1 produce
+// an array; otherwise a map is produced.
+func (e *jsonEncoder) table(tbl vm.LuaTable) (any, error) {
+	if e.depth >= maxJSONDepth {
+		return nil, errors.New("table nesting too deep")
+	}
+	e.depth++
+	defer func() { e.depth-- }()
+	// A host LuaTable implementation need not be comparable; the depth limit
+	// still stops a cycle through one.
+	if reflect.TypeOf(tbl).Comparable() {
+		if e.path[tbl] {
+			return nil, errors.New("cyclic table")
+		}
+		e.path[tbl] = true
+		defer delete(e.path, tbl)
+	}
+
 	// Check if it's an array (sequential integer keys starting from 1)
 	length := tbl.Len()
 	if length > 0 {
@@ -279,9 +311,13 @@ func luaTableToInterface(tbl vm.LuaTable) any {
 			if !hasExtra {
 				arr := make([]any, length)
 				for i := 1; i <= length; i++ {
-					arr[i-1] = luaValueToInterface(tbl.Get(vm.NewInt(int64(i))))
+					val, err := e.value(tbl.Get(vm.NewInt(int64(i))))
+					if err != nil {
+						return nil, err
+					}
+					arr[i-1] = val
 				}
-				return arr
+				return arr, nil
 			}
 		}
 	}
@@ -304,28 +340,32 @@ func luaTableToInterface(tbl vm.LuaTable) any {
 		} else {
 			keyStr = fmt.Sprintf("%v", nextKey)
 		}
-		m[keyStr] = luaValueToInterface(val)
+		converted, err := e.value(val)
+		if err != nil {
+			return nil, err
+		}
+		m[keyStr] = converted
 		key = nextKey
 	}
-	return m
+	return m, nil
 }
 
-func luaValueToInterface(v vm.Value) any {
+func (e *jsonEncoder) value(v vm.Value) (any, error) {
 	switch {
 	case v.IsNil():
-		return nil
+		return nil, nil
 	case v.IsBool():
-		return v.AsBool()
+		return v.AsBool(), nil
 	case v.IsInt():
-		return v.AsInt()
+		return v.AsInt(), nil
 	case v.IsFloat():
-		return v.AsFloat()
+		return v.AsFloat(), nil
 	case v.IsString():
-		return v.AsString()
+		return v.AsString(), nil
 	case v.IsTable():
-		return luaTableToInterface(v.AsTable())
+		return e.table(v.AsTable())
 	default:
-		return v.String()
+		return v.String(), nil
 	}
 }
 
