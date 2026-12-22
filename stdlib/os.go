@@ -172,7 +172,7 @@ func makeOsExecute(provider vm.LuaExecProvider) vm.NativeFunc {
 		if !cmd.IsString() && !cmd.IsNumber() {
 			callerArgError(v, 1, "os.execute", fmt.Sprintf("string expected, got %s", argTypeName(v, cmd)))
 		}
-		ok, exitType, exitCode := provider.Execute(v.Context(), valueToString(cmd))
+		ok, exitType, exitCode := provider.Execute(vm.WithHostStdin(v.Context()), valueToString(cmd))
 		if err := v.CheckInterrupt(); err != nil {
 			panic(err)
 		}

@@ -1011,6 +1011,7 @@ type LuaProcessProvider interface {
 type ProcessOptions struct {
     Env map[string]string; Dir string
     Stdin, Stdout, Stderr, MergeStderr bool
+    InheritStdin, InheritStdout, InheritStderr bool // set by io.popen for unpiped streams
     OutputLimit int // unread bytes held before the child blocks; 0 = no bound
 }
 ```

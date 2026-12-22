@@ -39,7 +39,7 @@ When called with an empty command, returns `(true, "exit", 0)` to indicate a she
 provider := vm.NewDefaultExecProvider()
 ```
 
-Runs commands via `sh -c <command>` using `exec.CommandContext`. Stdout and stderr are forwarded to the host process's stdout/stderr (not captured). Command-not-found returns `(false, "exit", 127)`.
+Runs commands via `sh -c <command>` using `exec.CommandContext`. Stdout and stderr are forwarded to the host process's stdout/stderr (not captured). `os.execute` asks for the host's stdin as well, as C `system` does, by passing a `vm.WithHostStdin` context; a direct `Execute` call without one gives the command the null device. Command-not-found returns `(false, "exit", 127)`.
 
 ## Comparison with exec Module
 
@@ -47,7 +47,7 @@ Runs commands via `sh -c <command>` using `exec.CommandContext`. Stdout and stde
 |---------|-------------|---------------|
 | Provider | `LuaExecProvider` | `LuaProcessProvider` |
 | Output | Forwarded to host | Captured or streamed |
-| Stdin | Not available | Writable pipe |
+| Stdin | Host's stdin | Writable pipe |
 | Async | No | `exec.spawn` |
 | Shell mode | Always | `exec.run_shell` only |
 
@@ -57,4 +57,5 @@ For modern process control with captured output, streaming I/O, and spawning, us
 
 - Requires both `LuaOsProvider` (with `AllowExecute`) and `LuaExecProvider`
 - Neither provider is set by default
+- A provider wrapping `DefaultExecProvider` can keep commands off the host's stdin by passing on `vm.WithoutHostStdin(ctx)`
 - Custom implementations can restrict allowed commands, sanitize arguments, or log execution
