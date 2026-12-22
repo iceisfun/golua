@@ -100,6 +100,8 @@ func TestExitDuringErrorHandling(t *testing.T) {
 			end)()`},
 		{"message handler in a coroutine", `
 			coroutine.wrap(function() xpcall(error, function() count() os.exit(7) end) end)()`},
+		{"os.exit closing an erroring variable", `
+			pcall(function() local a <close> = C(function() count() error 'y' end) os.exit(7, true) end)`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

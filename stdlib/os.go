@@ -545,13 +545,26 @@ func makeOsExit(vmRef *vm.VM, handler vm.LuaExitHandler) vm.NativeFunc {
 		}
 
 		if closeFlag {
-			// Close all to-be-closed variables
-			v.CloseAllTBC()
+			closeAllForExit(v)
 		}
 
 		handler.Exit(v.Context(), code, closeFlag)
 		return 0 // unreachable
 	}
+}
+
+// closeAllForExit runs all pending __close handlers for os.exit(code, true).
+// Like lua_close, it discards their errors: the exit goes ahead regardless.
+func closeAllForExit(v *vm.VM) {
+	defer func() {
+		if r := recover(); r != nil {
+			if exitErr, ok := r.(*vm.LuaExitError); ok {
+				// A handler called os.exit itself; its status wins.
+				panic(exitErr)
+			}
+		}
+	}()
+	v.CloseAllTBC()
 }
 
 // makeOsGetenv creates the os.getenv(varname) function.
